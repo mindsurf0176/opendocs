@@ -21,6 +21,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - name: Install Linux Korean font for CLI/MCP PDF tests
+        run: sudo apt-get update && sudo apt-get install -y fonts-nanum
       - run: pnpm test
       - run: pnpm build
       - run: pnpm build:cli
@@ -39,6 +41,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Install Linux Korean font for Chromium rendering
+        run: sudo apt-get update && sudo apt-get install -y fonts-nanum
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
       - uses: actions/upload-artifact@v4

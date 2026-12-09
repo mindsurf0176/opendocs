@@ -67,11 +67,13 @@ export function FindBar({
             }
           }}
           placeholder="문서 내 검색…"
-          className="flex-1 h-7 px-2 text-xs rounded border border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+          className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
         />
-        <span className="text-[11px] font-mono text-[var(--text-secondary)] tabular-nums shrink-0 min-w-[44px] text-right">
-          {query ? (matchCount > 0 ? `${activeMatchIndex + 1}/${matchCount}` : '0/0') : ''}
-        </span>
+        {query && (
+          <span className="text-[11px] font-mono text-[var(--text-secondary)] tabular-nums shrink-0 min-w-[36px] text-right">
+            {matchCount > 0 ? `${activeMatchIndex + 1}/${matchCount}` : '0/0'}
+          </span>
+        )}
         <button
           type="button"
           onClick={onPrev}
@@ -121,7 +123,7 @@ export function FindBar({
             value={replacement}
             onChange={(e) => setReplacement(e.target.value)}
             placeholder="바꿀 내용…"
-            className="flex-1 h-7 px-2 text-xs rounded border border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+            className="flex-1 min-w-0 h-7 px-2 text-xs rounded border border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
           />
           {onReplace && (
             <button
