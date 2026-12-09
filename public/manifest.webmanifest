@@ -1,0 +1,10 @@
+{
+  "name": "OpenDocs",
+  "short_name": "OpenDocs",
+  "description": "모든 종류의 문서를 한 앱에서 읽고 편집하는 통합 문서 워크스페이스",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f7f8",
+  "theme_color": "#1d4ed8",
+  "icons": []
+}

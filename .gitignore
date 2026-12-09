@@ -1,0 +1,13 @@
+node_modules/
+dist/
+dist-cli/
+src-tauri/target/
+src-tauri/gen/
+.opendocs-history/
+*.tsbuildinfo
+.DS_Store
+*.local
+WORKLOG.md
+test-results/
+playwright-report/
+blob-report/

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OpenDocs",
+  "version": "0.1.0",
+  "identifier": "app.opendocs.editor",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "OpenDocs",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 360,
+        "minHeight": 540,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost data: blob:; frame-src 'self' blob: data: about:;"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["md", "markdown", "txt", "json", "yaml", "yml", "csv", "tsv"],
+        "name": "Text & Data Document",
+        "role": "Editor"
+      },
+      {
+        "ext": ["docx"],
+        "name": "Word Document",
+        "role": "Editor"
+      },
+      {
+        "ext": ["hwpx", "hwp"],
+        "name": "Hangul Document",
+        "role": "Editor"
+      },
+      {
+        "ext": ["xlsx", "ods"],
+        "name": "Spreadsheet",
+        "role": "Editor"
+      },
+      {
+        "ext": ["pptx"],
+        "name": "Presentation",
+        "role": "Editor"
+      },
+      {
+        "ext": ["pdf"],
+        "name": "PDF Document",
+        "role": "Editor"
+      }
+    ]
+  }
+}
