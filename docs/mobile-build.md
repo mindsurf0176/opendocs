@@ -33,15 +33,28 @@ pnpm tauri android init --ci
 - **iOS Files & Share Sheet**: `src-tauri/src/lib.rs` handles `tauri::RunEvent::Opened` URL events and queues paths for `take_pending_open_files` / `opendocs://open-files`.
 - **Touch Ergonomics**: `src/styles/app.css`, `src/App.tsx`, and `src/editors/PdfEditor.tsx` provide `100dvh` sizing, `env(safe-area-inset-*)` padding, a 44px-target mobile bottom quick-action bar (`mobile-bottom-bar`), and two-finger pinch-to-zoom on PDF canvases.
 
-## Build Commands
+## Open Core Store Billing Contract (`mobile-store` only)
+
+- **Product ID**: `app.opendocs.editor.pro.lifetime` (`OPENDOCS_PRO_PRODUCT_ID` in `src/platform/mobileBillingBridge.ts`).
+- **Native Tauri Commands**: `initMobileBillingBridge()` invokes `mobile_billing_check`, `mobile_billing_purchase`, and `mobile_billing_restore` only when `VITE_OPENDOCS_EDITION=mobile-store` runs inside a mobile Tauri runtime (`ios` or `android`). If the native store plugin is absent, the bridge degrades gracefully without throwing or blocking offline editing.
+
+## Build & Device Verification Commands
 
 ```bash
 # Optional: enable mobile-store Open Core Pro module instead of default open-source mode
 export VITE_OPENDOCS_EDITION=mobile-store
 
-# iOS simulator debug build (unsigned verification)
-pnpm tauri ios build --target aarch64-sim --debug
+# iOS unsigned device archive (when using a relocated Xcode or rustup home, forward toolchain settings to xcodebuild)
+pnpm tauri ios build --target aarch64 --debug --no-sign --archive-only --ci -- \
+  CODE_SIGNING_ALLOWED=NO \
+  RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+  RUSTUP_TOOLCHAIN="<installed-rust-toolchain>" \
+  CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-src-tauri/target}"
 
 # Android debug APK (arm64)
-pnpm tauri android build --apk --debug --target aarch64
+pnpm tauri android build --apk --debug --target aarch64 --ci
+
+# Verify on a USB-connected Android device
+adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 ```

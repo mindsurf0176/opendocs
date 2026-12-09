@@ -2,7 +2,9 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
-use tauri::{Emitter, Manager, State};
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use tauri::{Emitter, Manager};
+use tauri::State;
 
 struct PendingOpenFiles(Mutex<Vec<String>>);
 

@@ -28,7 +28,7 @@
   - CLI/MCP는 `warnings`와 유실 위험 요소(`lostFeatures`)를 반환하고, `--out <새파일>`이나 `--allow-lossy-overwrite` 없이 서식 있는 원본을 덮어쓰려 하면 중단합니다.
   - 앱 UI에서도 경고 배너를 띄우고 원본 보호를 위해 `<파일명>-edited.<확장자>` 기본 이름으로 '다른 이름으로 저장'으로 전환합니다.
   - CLI/MCP로 기존 파일을 덮어쓸 때는 `.opendocs-history/`에 자동 백업을 남기며 `rollback`으로 복원할 수 있습니다.
-- **검증 범위**: 자동 단위/통합 회귀 테스트 34건(`formats.test.ts`, `agent.test.ts`, `pro.test.ts`) 및 Playwright GUI E2E 테스트 10건(390×844 모바일 뷰포트, 문서 간 변환·HWPX/DOCX/PPTX 도형/PDF 서명 왕복·PPTX→PDF 슬라이드 요소 배치·PDF 구조화 HTML·무-eval 산술 파서·인쇄 미리보기·4종 국소 패치 및 덮어쓰기 보호·P2 편집기 4종 UX 동작), ZIP 항목 SHA-256 비교, GenOffice 및 macOS Quick Look 교차 렌더링(실문서 35개 중 34개 CLI 검사 통과, PDF 1개는 `startxref`/`%%EOF` 누락으로 미열림), macOS `.app` 번들 빌드, Android 디버그 APK 빌드(`aarch64`), iOS 타깃(`aarch64-apple-ios`, `aarch64-apple-ios-sim`) Rust 크로스 체크를 확인했습니다. Microsoft Office와 한컴오피스에서의 직접 교차 열기, 서명된 iOS `.xcarchive`/`.ipa` 아카이브, 모바일 실기기 결제는 아직 검증하지 않았습니다.
+- **검증 범위**: 자동 단위/통합 회귀 테스트 35건(`formats.test.ts`, `agent.test.ts`, `pro.test.ts`) 및 Playwright GUI E2E 테스트 10건(390×844 모바일 뷰포트, 문서 간 변환·HWPX/DOCX/PPTX 도형/PDF 서명 왕복·PPTX→PDF 슬라이드 요소 배치·PDF 구조화 HTML·무-eval 산술 파서·인쇄 미리보기·4종 국소 패치 및 덮어쓰기 보호·P2 편집기 4종 UX 동작), ZIP 항목 SHA-256 비교, GenOffice 및 macOS Quick Look 교차 렌더링(실문서 35개 중 34개 CLI 검사 통과, PDF 1개는 `startxref`/`%%EOF` 누락으로 미열림), macOS `.app` 번들 빌드, Android 디버그 APK 빌드(`aarch64`), 서명 없는 iOS `aarch64` `.xcarchive` 빌드 및 iOS 타깃(`aarch64-apple-ios`, `aarch64-apple-ios-sim`) Rust 크로스 체크를 확인했습니다. Microsoft Office와 한컴오피스에서의 직접 교차 열기, 서명된 `.ipa` 내보내기, 모바일 실기기 결제는 아직 검증하지 않았습니다.
 
 ## 실행 방법
 Node.js 20+와 `pnpm`이 필요합니다.

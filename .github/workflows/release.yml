@@ -16,7 +16,7 @@ jobs:
       matrix:
         include:
           - platform: macos-latest
-            args: '--bundles app,dmg'
+            args: '--bundles dmg'
           - platform: ubuntu-22.04
             args: ''
           - platform: windows-latest
@@ -42,9 +42,13 @@ jobs:
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
-            libssl-dev
+            libssl-dev \
+            libxdo-dev \
+            xdg-utils \
+            fonts-nanum
       - run: pnpm install --frozen-lockfile
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -75,7 +79,7 @@ jobs:
       - name: Package CLI & MCP server bundle
         run: |
           mkdir -p release-cli
-          cp dist-cli/opendocs.mjs README.md README.ko.md LICENSE THIRD-PARTY-LICENSES.md release-cli/
+          cp dist-cli/opendocs.mjs README.md README.ko.md LICENSE THIRD-PARTY-LICENSES.md SECURITY.md CHANGELOG.md release-cli/
           tar -czf opendocs-cli-${{ github.ref_name }}.tar.gz -C release-cli .
       - name: Upload CLI tarball to draft release
         env:

@@ -47,11 +47,14 @@ import {
   type StoredDocRecord,
 } from './platform/storage';
 import {
+  isProFeatureAllowed,
   purchaseMobilePro,
   resolveEntitlementState,
   restoreMobilePro,
+  syncMobileProEntitlement,
   type ProEntitlementState,
 } from './platform/pro';
+import { initMobileBillingBridge } from './platform/mobileBillingBridge';
 import { FormatBadge } from './components/FormatBadge';
 import { WelcomeView } from './components/WelcomeView';
 import { AgentDrawer } from './components/AgentDrawer';
@@ -122,6 +125,17 @@ export function App() {
   useEffect(() => {
     void refreshRecents();
   }, [refreshRecents]);
+
+  useEffect(() => {
+    if (!initMobileBillingBridge()) return;
+    let cancelled = false;
+    void syncMobileProEntitlement().then((synced) => {
+      if (!cancelled) setEntitlement(synced);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const addOpenedDocs = useCallback(
     async (opened: OpenDocument[], rawBytesList?: Uint8Array[]) => {
@@ -399,6 +413,10 @@ export function App() {
   const handleConvert = useCallback(
     async (target: ConversionTarget) => {
       if (!activeDoc) return;
+      if (!isProFeatureAllowed(entitlement, 'cross_format_convert')) {
+        setProModalOpen(true);
+        return;
+      }
       try {
         setBusy(true);
         const pdfExtractedPages =
@@ -421,7 +439,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [activeDoc, notify],
+    [activeDoc, entitlement, notify],
   );
 
   const closeDoc = (id: string) => {

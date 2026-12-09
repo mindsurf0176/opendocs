@@ -8,6 +8,11 @@ import {
   restoreMobilePro,
   setMobileProUnlockedLocal,
 } from '../pro';
+import {
+  createTauriMobileBillingAdapter,
+  initMobileBillingBridge,
+  OPENDOCS_PRO_PRODUCT_ID,
+} from '../mobileBillingBridge';
 
 describe('Open Core mobile Pro entitlement state machine', () => {
   beforeEach(() => {
@@ -86,5 +91,33 @@ describe('Open Core mobile Pro entitlement state machine', () => {
     expect(restored.state.provider).toBe('google-play-billing');
     expect(restored.state.edition).toBe('mobile-free');
     expect(restored.state.adsEnabled).toBe(false);
+  });
+
+  it('keeps mobile billing bridge inert on open-source desktop and falls back safely off-device', async () => {
+    expect(OPENDOCS_PRO_PRODUCT_ID).toBe('app.opendocs.editor.pro.lifetime');
+    expect(
+      initMobileBillingBridge({ editionFlag: 'open-source', platform: 'desktop' }),
+    ).toBe(false);
+    const desktopState = resolveEntitlementState({
+      editionFlag: 'open-source',
+      platform: 'desktop',
+    });
+    expect(desktopState.isUnlocked).toBe(true);
+
+    const adapter = createTauriMobileBillingAdapter();
+    await expect(adapter.checkEntitlement()).resolves.toBe(false);
+    const purchaseRes = await adapter.purchasePro();
+    expect(purchaseRes.unlocked).toBe(false);
+    expect(purchaseRes.message).toContain('StoreKit 2');
+
+    const restoreRes = await adapter.restorePurchases();
+    expect(restoreRes.unlocked).toBe(false);
+
+    expect(
+      initMobileBillingBridge({ editionFlag: 'mobile-store', platform: 'ios' }),
+    ).toBe(true);
+    const synced = await purchaseMobilePro({ editionFlag: 'mobile-store', platform: 'ios' });
+    expect(synced.state.isUnlocked).toBe(false);
+    expect(synced.state.adsEnabled).toBe(false);
   });
 });
