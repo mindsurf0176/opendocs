@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenDocs — Offline Universal Document Workspace &amp; AI Agent Toolkit</title>
+  <meta name="description" content="Open, inspect, edit, and convert HWP, HWPX, DOCX, XLSX, PPTX, PDF, and Markdown locally with no cloud upload." />
+  <link rel="icon" type="image/png" href="assets/icon.png" />
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --surface: #111827;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --border: #1e293b;
+        --accent: #3b82f6;
+        --accent-soft: #172554;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 24px;
+    }
+    header {
+      padding: 20px 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 18px;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .brand img {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+    }
+    .nav-links {
+      display: flex;
+      gap: 18px;
+      flex-wrap: wrap;
+      font-size: 14px;
+    }
+    .nav-links a {
+      color: var(--muted);
+      text-decoration: none;
+      font-weight: 500;
+    }
+    .nav-links a:hover { color: var(--accent); }
+    .hero {
+      padding: 64px 0 40px;
+      text-align: center;
+    }
+    .hero-badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-size: clamp(2rem, 4vw, 3rem);
+      line-height: 1.15;
+      margin: 0 0 16px;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      max-width: 680px;
+      margin: 0 auto 28px;
+      color: var(--muted);
+      font-size: 17px;
+    }
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 20px;
+      border-radius: 10px;
+      font-size: 15px;
+      font-weight: 600;
+      text-decoration: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+    .section {
+      padding: 40px 0;
+    }
+    .section h2 {
+      font-size: 24px;
+      margin: 0 0 20px;
+      letter-spacing: -0.01em;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+    }
+    .card h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+    }
+    .card p {
+      margin: 0;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .shots {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .shot {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .shot img {
+      width: 100%;
+      display: block;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+    }
+    .shot .cap {
+      padding: 12px 16px;
+      font-size: 13px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+    }
+    .mobile-shots {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-top: 16px;
+    }
+    .mobile-shot {
+      width: 220px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .mobile-shot img {
+      width: 100%;
+      display: block;
+    }
+    .mobile-shot .cap {
+      padding: 10px 14px;
+      font-size: 13px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+    }
+    pre {
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 18px;
+      border-radius: 12px;
+      overflow-x: auto;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0 40px;
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    footer a { color: var(--muted); text-decoration: none; }
+    footer a:hover { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="#">
+        <img src="assets/icon.png" alt="OpenDocs" />
+        <span>OpenDocs</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">기능</a>
+        <a href="#screenshots">스크린샷</a>
+        <a href="#agent">CLI · MCP</a>
+        <a href="https://github.com/mindsurf0176/opendocs">GitHub</a>
+        <a href="https://github.com/mindsurf0176/opendocs/blob/main/PRIVACY.md">개인정보 처리방침</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div class="hero-badge">100% Local · Offline-First · Open Core</div>
+      <h1>한글·오피스·PDF를 한 곳에서,<br />서버 전송 없이 바로 편집</h1>
+      <p>
+        OpenDocs는 HWP / HWPX, DOCX, XLSX, PPTX, PDF, Markdown을 로컬에서 열고 편집·변환·인쇄할 수 있는 통합 문서 워크스페이스이자, AI 에이전트용 CLI · MCP 서버입니다.
+      </p>
+      <div class="cta-row">
+        <a class="btn primary" href="https://github.com/mindsurf0176/opendocs">GitHub 저장소 보기</a>
+        <a class="btn" href="https://github.com/mindsurf0176/opendocs/blob/main/README.ko.md">한국어 문서</a>
+        <a class="btn" href="https://github.com/mindsurf0176/opendocs/issues">문의 / 지원</a>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <h2>지원 포맷 및 핵심 기능</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>한글 · Word (HWP / HWPX / DOCX)</h3>
+          <p>원본 양식 보기 및 SVG 인쇄, 텍스트 편집 모드 전환, 문서 목차·표·하이퍼링크 편집과 무손실 XML 국소 패치를 지원합니다.</p>
+        </div>
+        <div class="card">
+          <h3>스프레드시트 (XLSX / ODS / CSV)</h3>
+          <p>시트 간 수식(`SUMIFS`, `INDEX`/`MATCH`), 숫자 서식, 행 고정, 드래그 채우기, 원본 양식 보기 및 인쇄 영역을 지원합니다.</p>
+        </div>
+        <div class="card">
+          <h3>프레젠테이션 · PDF (PPTX / PDF)</h3>
+          <p>PPTX 슬라이드 마스터·차트 원본 보기, PDF 주석·서명·도장·페이지 병합/분할·검색 가능한 PDF 내보내기를 제공합니다.</p>
+        </div>
+        <div class="card">
+          <h3>완전 오프라인 · 개인정보 보호</h3>
+          <p>모든 문서 처리는 기기 내부에서만 실행됩니다. 클라우드 업로드, 계정 로그인, 광고 및 추적 SDK가 전혀 없습니다.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots" class="section">
+      <h2>Mac &amp; iOS 화면</h2>
+      <div class="shots">
+        <div class="shot">
+          <img src="assets/mac-home.png" alt="OpenDocs Desktop 홈 화면" />
+          <div class="cap">OpenDocs Desktop — 오프라인 통합 워크스페이스</div>
+        </div>
+        <div class="shot">
+          <img src="assets/mac-hwpx.png" alt="OpenDocs Desktop HWPX 편집기" />
+          <div class="cap">한글(HWP/HWPX) 원본 양식 보기 및 편집</div>
+        </div>
+        <div class="shot">
+          <img src="assets/mac-xlsx.png" alt="OpenDocs Desktop XLSX 스프레드시트" />
+          <div class="cap">XLSX 스프레드시트 수식 및 셀 편집</div>
+        </div>
+      </div>
+      <div class="mobile-shots">
+        <div class="mobile-shot">
+          <img src="assets/ios-home.png" alt="OpenDocs iOS 홈 화면" />
+          <div class="cap">iOS — 파일 앱 연동 및 빠른 생성</div>
+        </div>
+        <div class="mobile-shot">
+          <img src="assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" />
+          <div class="cap">iOS — 모바일 터치 문서 편집</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="agent" class="section">
+      <h2>AI 에이전트 인터페이스 (CLI · MCP)</h2>
+      <pre><code>pnpm build:cli
+node dist-cli/opendocs.mjs inspect report.hwpx
+node dist-cli/opendocs.mjs edit report.hwpx --ops '[{"op":"set_table_cell","tableIndex":0,"row":1,"col":2,"text":"완료"}]'
+node dist-cli/opendocs.mjs mcp   # 11개 MCP 도구 서버 실행</code></pre>
+    </section>
+  </main>
+
+  <footer class="container">
+    <span>© 2026 Neural Lab · MIT License</span>
+    <div>
+      <a href="https://github.com/mindsurf0176/opendocs">GitHub</a> ·
+      <a href="https://github.com/mindsurf0176/opendocs/blob/main/PRIVACY.md">Privacy Policy</a> ·
+      <a href="https://github.com/mindsurf0176/opendocs/blob/main/SECURITY.md">Security</a>
+    </div>
+  </footer>
+</body>
+</html>

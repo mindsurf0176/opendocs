@@ -1,10 +1,32 @@
-# OpenDocs
-
-English | [한국어](README.ko.md)
-
-An offline-first universal document workspace and AI-agent document toolkit (CLI · MCP · Live Bridge) built on a single shared format engine.
+<div align="center">
+  <img src="docs/assets/icon.png" alt="OpenDocs" width="84" height="84" />
+  <h1>OpenDocs</h1>
+  <p><strong>Offline-first universal document workspace &amp; AI-agent document toolkit (CLI · MCP · Live Bridge)</strong></p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb.svg" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/Tauri-v2-24C8DB.svg" alt="Tauri v2" />
+    <img src="https://img.shields.io/badge/MCP-11%20Tools-10b981.svg" alt="MCP 11 Tools" />
+    <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20Web%20%7C%20CLI-0f172a.svg" alt="Platforms" />
+  </p>
+  <p>
+    English | <a href="README.ko.md">한국어</a> ·
+    <a href="https://mindsurf0176.github.io/opendocs/">Project Page</a> ·
+    <a href="docs/agent-guide.md">Agent Guide</a> ·
+    <a href="PRIVACY.md">Privacy</a>
+  </p>
+</div>
 
 Open, inspect, edit, and save Word (`.docx`), Hangul (`.hwpx`, `.hwp`), Excel (`.xlsx`, `.ods`, `.csv`, `.tsv`), PowerPoint (`.pptx`), PDF (`.pdf`), and developer text formats locally with no cloud upload.
+
+## Screenshots
+
+| Desktop — Workspace | Desktop — Hangul (HWPX) | Desktop — Spreadsheet (XLSX) |
+| :---: | :---: | :---: |
+| <img src="docs/assets/mac-home.png" alt="OpenDocs Desktop Workspace" width="280" /> | <img src="docs/assets/mac-hwpx.png" alt="OpenDocs HWPX Editor" width="280" /> | <img src="docs/assets/mac-xlsx.png" alt="OpenDocs XLSX Editor" width="280" /> |
+
+| iOS — Workspace | iOS — Hangul (HWPX) |
+| :---: | :---: |
+| <img src="docs/assets/ios-home.png" alt="OpenDocs iOS Workspace" width="200" /> | <img src="docs/assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" width="200" /> |
 
 ## Supported Formats
 
@@ -103,8 +125,9 @@ Tools: `opendocs_inspect`, `opendocs_read`, `opendocs_search`, `opendocs_edit`, 
 
 ## Distribution & Open Core Model
 
-- **Desktop, Web, CLI, and MCP**: Permanently free, ad-free open source under the [MIT License](LICENSE) (`edition: 'open-source'` in [src/platform/pro.ts](src/platform/pro.ts)).
-- **Mobile (iOS / Android)**: Touch UX (`100dvh` safe-area layout, bottom quick-action bar, PDF pinch-zoom), Android SAF (`content://`) & iOS Files support, and `src-tauri/` mobile target scaffolding are ready. Store distributions use `VITE_OPENDOCS_EDITION=mobile-store` (see [docs/mobile-build.md](docs/mobile-build.md)) with an ad-free, one-time Pro unlock and zero tracking SDKs.
+- **Open Source (GitHub / Self-build Desktop, Web, CLI, and MCP)**: Permanently free, ad-free open source under the [MIT License](LICENSE) (`edition: 'open-source'` in [src/platform/pro.ts](src/platform/pro.ts)).
+- **Mac App Store (`OpenDocs Desktop`)**: Standalone paid macOS app (`app.opendocs.editor.mac`, `$5.99`, zero tracking).
+- **iOS App Store (`OpenDocs`)**: Free app (`app.opendocs.editor`) with touch UX (`100dvh` safe-area layout, bottom quick-action bar, PDF pinch-zoom), iOS Files integration, and an optional ad-free `$5.99` one-time Pro unlock (`VITE_OPENDOCS_EDITION=mobile-store`, see [docs/mobile-build.md](docs/mobile-build.md)). Android SAF (`content://`) and build scaffolding are also included.
 
 ## Documentation & Security
 

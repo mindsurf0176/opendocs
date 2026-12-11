@@ -1,8 +1,32 @@
-# OpenDocs
+<div align="center">
+  <img src="docs/assets/icon.png" alt="OpenDocs" width="84" height="84" />
+  <h1>OpenDocs</h1>
+  <p><strong>오프라인 통합 문서 워크스페이스 · AI 에이전트 문서 도구 (CLI · MCP · Live Bridge)</strong></p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb.svg" alt="MIT License" /></a>
+    <img src="https://img.shields.io/badge/Tauri-v2-24C8DB.svg" alt="Tauri v2" />
+    <img src="https://img.shields.io/badge/MCP-11%20Tools-10b981.svg" alt="MCP 11 Tools" />
+    <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20Web%20%7C%20CLI-0f172a.svg" alt="Platforms" />
+  </p>
+  <p>
+    <a href="README.md">English</a> | 한국어 ·
+    <a href="https://mindsurf0176.github.io/opendocs/">프로젝트 페이지</a> ·
+    <a href="docs/agent-guide.md">에이전트 가이드</a> ·
+    <a href="PRIVACY.md">개인정보 처리방침</a>
+  </p>
+</div>
 
-[English](README.md) | 한국어
+여러 포맷의 문서를 서버 전송 없이 오프라인으로 열고 편집·저장할 수 있는 통합 문서 워크스페이스이자, 같은 포맷 엔진(`src/formats/`)을 공유하는 AI 에이전트 문서 도구(CLI · MCP · Live Bridge)입니다.
 
-여러 포맷의 문서를 한 앱에서 오프라인으로 열고 편집·저장할 수 있는 문서 워크스페이스이자, 같은 포맷 엔진(`src/formats/`)을 공유하는 AI 에이전트 문서 도구(CLI · MCP · Live Bridge)입니다.
+## 스크린샷
+
+| 데스크톱 — 홈 | 데스크톱 — 한글(HWPX) | 데스크톱 — 스프레드시트(XLSX) |
+| :---: | :---: | :---: |
+| <img src="docs/assets/mac-home.png" alt="OpenDocs Desktop 홈" width="280" /> | <img src="docs/assets/mac-hwpx.png" alt="OpenDocs HWPX 편집기" width="280" /> | <img src="docs/assets/mac-xlsx.png" alt="OpenDocs XLSX 편집기" width="280" /> |
+
+| iOS — 홈 | iOS — 한글(HWPX) |
+| :---: | :---: |
+| <img src="docs/assets/ios-home.png" alt="OpenDocs iOS 홈" width="200" /> | <img src="docs/assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" width="200" /> |
 
 ## 지원 포맷
 - **Word / 한글 문서**: `.docx`, `.hwpx` (KS X 6101 읽기·쓰기), `.hwp` (구형 5.x 바이너리 읽기 → `.hwpx`/`.docx` 저장) — `@rhwp/core` (Rust + WASM, MIT) 기반 `.hwp`/`.hwpx` 원본 양식 보기·인쇄와 텍스트 편집 모드 전환(무손실 국소 XML 패치 연동), 글자 크기·줄 간격, 코드 블록, 가로선, 접이식 문서 목차 패널(DOCX·HWPX 양방향 왕복), 하이퍼링크 팝오버, 이미지 너비 프리셋(25%–100%), A4 페이지 구분 보기 전환, 단어·글자 수(공백 포함/제외)·읽기 시간 상태바
@@ -65,6 +89,7 @@ pnpm tauri build --bundles app
 ```
 
 ## 배포 · 모바일 UX · 라이선스
-- **데스크톱·웹·CLI·MCP**: [MIT License](LICENSE) 기반 영구 무료·무광고 오픈소스 공개(`src/platform/pro.ts`의 `'open-source'` 모드).
-- **모바일(iOS / Android)**: `100dvh` 노치 안전 영역·모바일 하단 퀵바·PDF 두 손가락 핀치 줌·Android SAF(`content://`) 및 iOS 파일 연동을 지원하며, 스토어 배포 시 `VITE_OPENDOCS_EDITION=mobile-store` 기반 광고·추적 없는 1회성 Pro 잠금 해제 인터페이스로 분리됩니다([docs/mobile-build.md](docs/mobile-build.md)).
+- **오픈소스 (GitHub 직접 빌드 데스크톱·웹·CLI·MCP)**: [MIT License](LICENSE) 기반 영구 무료·무광고 오픈소스([src/platform/pro.ts](src/platform/pro.ts)의 `'open-source'` 모드).
+- **Mac App Store (`OpenDocs Desktop`)**: 별도 유료 macOS 데스크톱 앱(`app.opendocs.editor.mac`, `$5.99`, 광고·추적 없음).
+- **iOS App Store (`OpenDocs`)**: 무료 앱(`app.opendocs.editor`) + 선택형 1회성 `$5.99` Pro 잠금 해제(`VITE_OPENDOCS_EDITION=mobile-store`, [docs/mobile-build.md](docs/mobile-build.md)). `100dvh` 노치 안전 영역·모바일 하단 퀵바·PDF 두 손가락 핀치 줌·iOS 파일 앱 및 Android SAF(`content://`) 연동을 지원합니다.
 - 변경 이력은 [CHANGELOG.md](CHANGELOG.md), 보안 정책은 [SECURITY.md](SECURITY.md), 오픈소스 의존성 고지는 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md), 기여 안내는 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고하세요.
