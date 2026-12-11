@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useElementSize } from '../hooks/useElementSize';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -40,9 +41,11 @@ export function HangulLayoutView({
   const onPagesTextReadyRef = useRef(onPagesTextReady);
   onPagesTextReadyRef.current = onPagesTextReady;
 
-  const [containerWidth, setContainerWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 900,
-  );
+  const { width: measuredWidth } = useElementSize(scrollerRef, {
+    width: typeof window !== 'undefined' ? window.innerWidth : 900,
+    height: 0,
+  });
+  const containerWidth = measuredWidth || (typeof window !== 'undefined' ? window.innerWidth : 900);
   const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
   const [pages, setPages] = useState<HangulRenderedPage[]>([]);
   const [totalPages, setTotalPages] = useState(0);
@@ -51,26 +54,6 @@ export function HangulLayoutView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(0);
-
-  useEffect(() => {
-    const el = scrollerRef.current;
-    if (!el) return;
-
-    const updateWidth = () => {
-      if (el.clientWidth > 0) {
-        setContainerWidth(el.clientWidth);
-      }
-    };
-    updateWidth();
-
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => updateWidth());
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-    window.addEventListener('resize', updateWidth);
-    return () => window.removeEventListener('resize', updateWidth);
-  }, []);
 
   useEffect(() => {
     const controller = new AbortController();

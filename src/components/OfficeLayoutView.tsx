@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { loadOfficeLayout, type OfficeLayout, type OfficeLayoutFormat } from '../platform/officeLayout';
+import { useElementSize } from '../hooks/useElementSize';
+import { LayoutViewBanner, LayoutViewError, LayoutViewLoading } from './LayoutViewShell';
 
 interface OfficeLayoutViewProps {
   format: OfficeLayoutFormat;
@@ -15,7 +17,7 @@ export function OfficeLayoutView({ format, bytes, dirty, onSwitchToEdit }: Offic
   const scrollRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
+  const size = useElementSize(stageRef);
   const [source, setSource] = useState<{ bytes: Uint8Array; layout: OfficeLayout | null }>();
   const [index, setIndex] = useState(0);
   const [frame, setFrame] = useState<{
@@ -24,16 +26,6 @@ export function OfficeLayoutView({ format, bytes, dirty, onSwitchToEdit }: Offic
     width: number;
     failed: boolean;
   }>();
-
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const observer = new ResizeObserver(([entry]) => {
-      setSize({ width: entry.contentRect.width, height: entry.contentRect.height });
-    });
-    observer.observe(stage);
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -100,24 +92,24 @@ export function OfficeLayoutView({ format, bytes, dirty, onSwitchToEdit }: Offic
 
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-[var(--canvas)]" data-testid={`${format}-layout-view`}>
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-[var(--border)] px-3 py-1.5 bg-[var(--surface)]">
-        <span className="text-xs text-[var(--text-secondary)]">
-          {dirty ? '마지막 저장본 · 저장하지 않은 편집은 표시되지 않습니다.' : '읽기 전용'}
-        </span>
-        <div role="group" aria-label={`원본 ${unit} 이동`} className="flex shrink-0 items-center gap-1">
-          <button type="button" aria-label={`이전 ${unit}`} className="toolbar-icon-btn disabled:opacity-35"
-            disabled={pageIndex === 0} onClick={() => changePage(pageIndex - 1)}>
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <span className="text-xs tabular-nums text-[var(--text-secondary)]" aria-live="polite">
-            {count ? `${pageIndex + 1} / ${count}` : '– / –'}
-          </span>
-          <button type="button" aria-label={`다음 ${unit}`} className="toolbar-icon-btn disabled:opacity-35"
-            disabled={pageIndex + 1 >= count} onClick={() => changePage(pageIndex + 1)}>
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
+      <LayoutViewBanner
+        dirty={dirty}
+        right={(
+          <div role="group" aria-label={`원본 ${unit} 이동`} className="flex shrink-0 items-center gap-1">
+            <button type="button" aria-label={`이전 ${unit}`} className="toolbar-icon-btn disabled:opacity-35"
+              disabled={pageIndex === 0} onClick={() => changePage(pageIndex - 1)}>
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="text-xs tabular-nums text-[var(--text-secondary)]" aria-live="polite">
+              {count ? `${pageIndex + 1} / ${count}` : '– / –'}
+            </span>
+            <button type="button" aria-label={`다음 ${unit}`} className="toolbar-icon-btn disabled:opacity-35"
+              disabled={pageIndex + 1 >= count} onClick={() => changePage(pageIndex + 1)}>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      />
       <div ref={scrollRef} className={`flex-1 min-h-0 min-w-0 p-4 sm:p-8 ${isDocx ? 'overflow-auto' : ''}`}>
         <div ref={stageRef}
           className={isDocx ? 'min-h-full w-full grid justify-items-center content-start' : 'h-full w-full grid place-items-center'}
@@ -126,14 +118,9 @@ export function OfficeLayoutView({ format, bytes, dirty, onSwitchToEdit }: Offic
             data-testid={`${format}-layout-canvas`} hidden={!ready} className="bg-white shadow-md"
             style={{ width, height: 'auto' }} />
           {failed ? (
-            <div className="flex flex-col items-center gap-2 px-3 py-4 text-center text-xs text-[var(--text-secondary)]" role="status">
-              <span>원본 양식을 표시할 수 없습니다.</span>
-              <button type="button" className="toolbar-btn" onClick={onSwitchToEdit}>편집으로 돌아가기</button>
-            </div>
+            <LayoutViewError onSwitchToEdit={onSwitchToEdit} />
           ) : !ready && (
-            <div className="flex items-center gap-2 py-4 text-xs text-[var(--text-secondary)]" role="status">
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> 원본 양식 불러오는 중…
-            </div>
+            <LayoutViewLoading />
           )}
         </div>
       </div>

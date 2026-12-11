@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   FolderOpen,
   Save,
@@ -18,6 +18,7 @@ import {
   Scale,
   Search,
   Sparkles,
+  Loader2,
 } from 'lucide-react';
 import type { DocumentFormat, DocumentPayload, OpenDocument } from './types/document';
 import {
@@ -71,11 +72,21 @@ import {
   validateDocument,
   type AgentPatchOp,
 } from './agent/engine';
-import { TextEditor } from './editors/TextEditor';
-import { RichDocEditor } from './editors/RichDocEditor';
-import { SpreadsheetEditor } from './editors/SpreadsheetEditor';
-import { PresentationEditor } from './editors/PresentationEditor';
-import { PdfEditor } from './editors/PdfEditor';
+const TextEditor = lazy(() =>
+  import('./editors/TextEditor').then((m) => ({ default: m.TextEditor })),
+);
+const RichDocEditor = lazy(() =>
+  import('./editors/RichDocEditor').then((m) => ({ default: m.RichDocEditor })),
+);
+const SpreadsheetEditor = lazy(() =>
+  import('./editors/SpreadsheetEditor').then((m) => ({ default: m.SpreadsheetEditor })),
+);
+const PresentationEditor = lazy(() =>
+  import('./editors/PresentationEditor').then((m) => ({ default: m.PresentationEditor })),
+);
+const PdfEditor = lazy(() =>
+  import('./editors/PdfEditor').then((m) => ({ default: m.PdfEditor })),
+);
 
 interface ToastState {
   type: 'ok' | 'error';
@@ -1052,58 +1063,69 @@ export function App() {
               onOpenRecent={(rec) => void handleOpenRecent(rec)}
               onDeleteRecent={(id) => void handleDeleteRecent(id)}
             />
-          ) : activeDoc.payload.kind === 'text' ? (
-            <TextEditor
-              format={activeDoc.format}
-              model={activeDoc.payload.data}
-              dark={dark}
-              onChange={(data) => updateActivePayload({ kind: 'text', data })}
-              findOpen={findOpen}
-              onFindOpenChange={setFindOpen}
-            />
-          ) : activeDoc.payload.kind === 'rich' ? (
-            <RichDocEditor
-              docId={activeDoc.id}
-              format={activeDoc.format}
-              model={activeDoc.payload.data}
-              dirty={activeDoc.dirty}
-              protectOriginal={activeDoc.protectOriginalOverwrite}
-              onChange={(data) => updateActivePayload({ kind: 'rich', data })}
-              onExportFormat={(target) => void handleSave({ targetFormat: target })}
-              findOpen={findOpen}
-              onFindOpenChange={setFindOpen}
-            />
-          ) : activeDoc.payload.kind === 'spreadsheet' ? (
-            <SpreadsheetEditor
-              docId={activeDoc.id}
-              format={activeDoc.format}
-              dirty={activeDoc.dirty}
-              model={activeDoc.payload.data}
-              onChange={(data) => updateActivePayload({ kind: 'spreadsheet', data })}
-              onSelectSheet={selectSpreadsheetSheet}
-              onExportFormat={(target) => void handleSave({ targetFormat: target })}
-              findOpen={findOpen}
-              onFindOpenChange={setFindOpen}
-            />
-          ) : activeDoc.payload.kind === 'presentation' ? (
-            <PresentationEditor
-              docId={activeDoc.id}
-              model={activeDoc.payload.data}
-              dirty={activeDoc.dirty}
-              protectOriginal={activeDoc.protectOriginalOverwrite}
-              onChange={(data) => updateActivePayload({ kind: 'presentation', data })}
-              findOpen={findOpen}
-              onFindOpenChange={setFindOpen}
-            />
           ) : (
-            <PdfEditor
-              docId={activeDoc.id}
-              docName={activeDoc.name}
-              model={activeDoc.payload.data}
-              onChange={(data) => updateActivePayload({ kind: 'pdf', data })}
-              findOpen={findOpen}
-              onFindOpenChange={setFindOpen}
-            />
+            <Suspense
+              fallback={(
+                <div className="flex flex-1 items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  <span>편집기 불러오는 중…</span>
+                </div>
+              )}
+            >
+              {activeDoc.payload.kind === 'text' ? (
+                <TextEditor
+                  format={activeDoc.format}
+                  model={activeDoc.payload.data}
+                  dark={dark}
+                  onChange={(data) => updateActivePayload({ kind: 'text', data })}
+                  findOpen={findOpen}
+                  onFindOpenChange={setFindOpen}
+                />
+              ) : activeDoc.payload.kind === 'rich' ? (
+                <RichDocEditor
+                  docId={activeDoc.id}
+                  format={activeDoc.format}
+                  model={activeDoc.payload.data}
+                  dirty={activeDoc.dirty}
+                  protectOriginal={activeDoc.protectOriginalOverwrite}
+                  onChange={(data) => updateActivePayload({ kind: 'rich', data })}
+                  onExportFormat={(target) => void handleSave({ targetFormat: target })}
+                  findOpen={findOpen}
+                  onFindOpenChange={setFindOpen}
+                />
+              ) : activeDoc.payload.kind === 'spreadsheet' ? (
+                <SpreadsheetEditor
+                  docId={activeDoc.id}
+                  format={activeDoc.format}
+                  dirty={activeDoc.dirty}
+                  model={activeDoc.payload.data}
+                  onChange={(data) => updateActivePayload({ kind: 'spreadsheet', data })}
+                  onSelectSheet={selectSpreadsheetSheet}
+                  onExportFormat={(target) => void handleSave({ targetFormat: target })}
+                  findOpen={findOpen}
+                  onFindOpenChange={setFindOpen}
+                />
+              ) : activeDoc.payload.kind === 'presentation' ? (
+                <PresentationEditor
+                  docId={activeDoc.id}
+                  model={activeDoc.payload.data}
+                  dirty={activeDoc.dirty}
+                  protectOriginal={activeDoc.protectOriginalOverwrite}
+                  onChange={(data) => updateActivePayload({ kind: 'presentation', data })}
+                  findOpen={findOpen}
+                  onFindOpenChange={setFindOpen}
+                />
+              ) : (
+                <PdfEditor
+                  docId={activeDoc.id}
+                  docName={activeDoc.name}
+                  model={activeDoc.payload.data}
+                  onChange={(data) => updateActivePayload({ kind: 'pdf', data })}
+                  findOpen={findOpen}
+                  onFindOpenChange={setFindOpen}
+                />
+              )}
+            </Suspense>
           )}
         </main>
       </div>
