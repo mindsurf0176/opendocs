@@ -8,6 +8,7 @@ use tauri::{Emitter, Manager};
 
 #[cfg(target_os = "ios")]
 mod ios_export;
+mod mobile_billing;
 #[cfg(target_os = "macos")]
 mod print_html;
 
@@ -185,7 +186,11 @@ pub fn run() {
             open_print_pdf,
             render_print_html_pdf,
             stat_local_file,
-            take_pending_open_files
+            take_pending_open_files,
+            mobile_billing::mobile_billing_product,
+            mobile_billing::mobile_billing_check,
+            mobile_billing::mobile_billing_purchase,
+            mobile_billing::mobile_billing_restore
         ])
         .build(tauri::generate_context!())
         .expect("error while building OpenDocs Tauri application");

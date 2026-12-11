@@ -36,7 +36,12 @@ pnpm tauri android init --ci
 ## Open Core Store Billing Contract (`mobile-store` only)
 
 - **Product ID**: `app.opendocs.editor.pro.lifetime` (`OPENDOCS_PRO_PRODUCT_ID` in `src/platform/mobileBillingBridge.ts`).
-- **Native Tauri Commands**: `initMobileBillingBridge()` invokes `mobile_billing_check`, `mobile_billing_purchase`, and `mobile_billing_restore` only when `VITE_OPENDOCS_EDITION=mobile-store` runs inside a mobile Tauri runtime (`ios` or `android`). If the native store plugin is absent, the bridge degrades gracefully without throwing or blocking offline editing.
+- **Native Tauri Commands**: `initMobileBillingBridge()` invokes `mobile_billing_product`, `mobile_billing_check`, `mobile_billing_purchase`, and `mobile_billing_restore` only when `VITE_OPENDOCS_EDITION=mobile-store` runs inside a mobile Tauri runtime (`ios` or `android`).
+  - **iOS / macOS**: `src-tauri/apple/StoreKitBridge.swift` is compiled by `src-tauri/build.rs` and linked directly into `opendocs_lib` using Apple's native StoreKit 2 (`Product.products`, `product.purchase()`, `Transaction.currentEntitlements`, `AppStore.sync()`).
+  - **Android**: `mobile_billing_*` commands return a safe fallback until a Google Play Billing plugin is attached.
+- **Mac App Store Paid Upfront Packaging**:
+  - `src-tauri/Entitlements.mas.plist` enables App Sandbox, user-selected file read/write, and printing.
+  - `src-tauri/tauri.mas.conf.json` configures the Mac App Store bundle (`pnpm build:mas`), keeping all features unlocked (`edition: 'open-source'`) for upfront store buyers.
 
 ## Build & Device Verification Commands
 

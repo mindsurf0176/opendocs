@@ -13,7 +13,15 @@ export interface ProEntitlementState {
   provider: 'open-source' | 'storekit2' | 'google-play-billing';
 }
 
+export interface ProProductInfo {
+  available: boolean;
+  displayPrice?: string;
+  title?: string;
+  message?: string;
+}
+
 export interface MobileBillingAdapter {
+  getProductInfo?: () => Promise<ProProductInfo>;
   checkEntitlement(): Promise<boolean>;
   purchasePro(): Promise<{ unlocked: boolean; cancelled?: boolean; message?: string }>;
   restorePurchases(): Promise<{ unlocked: boolean; message?: string }>;
@@ -97,6 +105,21 @@ export function isProFeatureAllowed(
 
 export function registerMobileBillingAdapter(adapter: MobileBillingAdapter | null): void {
   billingAdapter = adapter;
+}
+
+export async function fetchMobileProProduct(options?: {
+  editionFlag?: string;
+  platform?: AppPlatform;
+}): Promise<ProProductInfo> {
+  const current = resolveEntitlementState(options);
+  if (current.edition === 'open-source' || !billingAdapter?.getProductInfo) {
+    return { available: false };
+  }
+  try {
+    return await billingAdapter.getProductInfo();
+  } catch {
+    return { available: false };
+  }
 }
 
 export async function syncMobileProEntitlement(options?: {

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   detectAppPlatform,
+  fetchMobileProProduct,
   isProFeatureAllowed,
   purchaseMobilePro,
   registerMobileBillingAdapter,
@@ -75,10 +76,14 @@ describe('Open Core mobile Pro entitlement state machine', () => {
     expect(isProFeatureAllowed(iosFree, 'pdf_signature_and_extract')).toBe(false);
 
     registerMobileBillingAdapter({
+      getProductInfo: async () => ({ available: true, displayPrice: '₩8,900', title: 'OpenDocs Pro' }),
       checkEntitlement: async () => false,
       purchasePro: async () => ({ unlocked: true, message: '구매 완료' }),
       restorePurchases: async () => ({ unlocked: false, message: '내역 없음' }),
     });
+
+    const product = await fetchMobileProProduct({ editionFlag: 'mobile-store', platform: 'ios' });
+    expect(product).toEqual({ available: true, displayPrice: '₩8,900', title: 'OpenDocs Pro' });
 
     const bought = await purchaseMobilePro({ editionFlag: 'mobile-store', platform: 'ios' });
     expect(bought.state.edition).toBe('mobile-pro');

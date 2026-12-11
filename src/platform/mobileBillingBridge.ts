@@ -4,6 +4,7 @@ import {
   resolveEntitlementState,
   type AppPlatform,
   type MobileBillingAdapter,
+  type ProProductInfo,
 } from './pro';
 
 export const OPENDOCS_PRO_PRODUCT_ID = 'app.opendocs.editor.pro.lifetime';
@@ -23,6 +24,19 @@ export function createTauriMobileBillingAdapter(): MobileBillingAdapter {
   };
 
   return {
+    async getProductInfo(): Promise<ProProductInfo> {
+      if (!isTauriRuntime()) {
+        return { available: false, message: UNCONNECTED_PLUGIN_MESSAGE };
+      }
+      try {
+        return await invokeSafe<ProProductInfo>('mobile_billing_product', {
+          productId: OPENDOCS_PRO_PRODUCT_ID,
+        });
+      } catch {
+        return { available: false, message: UNCONNECTED_PLUGIN_MESSAGE };
+      }
+    },
+
     async checkEntitlement(): Promise<boolean> {
       if (!isTauriRuntime()) return false;
       try {

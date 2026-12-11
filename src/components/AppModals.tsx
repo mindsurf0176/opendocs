@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
 import {
+  fetchMobileProProduct,
   purchaseMobilePro,
   restoreMobilePro,
   type ProEntitlementState,
+  type ProProductInfo,
 } from '../platform/pro';
 
 export function LicenseModal({ onClose }: { onClose: () => void }) {
@@ -62,6 +65,21 @@ export function ProModal({
   onNotify,
   onClose,
 }: ProModalProps) {
+  const [product, setProduct] = useState<ProProductInfo | null>(null);
+  const [pending, setPending] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchMobileProProduct().then((info) => {
+      if (!cancelled) setProduct(info);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const priceSuffix = product?.available && product.displayPrice ? ` (${product.displayPrice})` : '';
+
   return (
     <div
       role="dialog"
@@ -92,30 +110,46 @@ export function ProModal({
           OpenDocs는 광고와 추적 없이 완전 오프라인으로 동작합니다. 일회성 Pro 잠금 해제로
           교차 포맷 변환, PDF 서명/페이지 추출, 일괄 도구를 영구 이용할 수 있습니다.
         </p>
+        {product && !product.available && product.message && (
+          <p className="text-[11px] text-[var(--text-secondary)] bg-[var(--surface-muted)] px-2.5 py-2 rounded border border-[var(--border)]">
+            {product.message}
+          </p>
+        )}
         <div className="flex items-center justify-end gap-2">
           <button
             type="button"
+            disabled={pending}
             onClick={async () => {
-              const res = await restoreMobilePro();
-              onUpdateEntitlement(res.state);
-              if (res.message) onNotify(res.state.isUnlocked ? 'ok' : 'error', res.message);
+              setPending(true);
+              try {
+                const res = await restoreMobilePro();
+                onUpdateEntitlement(res.state);
+                if (res.message) onNotify(res.state.isUnlocked ? 'ok' : 'error', res.message);
+              } finally {
+                setPending(false);
+              }
             }}
-            className="toolbar-btn"
+            className="toolbar-btn disabled:opacity-50"
           >
             구매 복원
           </button>
           <button
             type="button"
-            disabled={entitlement.isUnlocked}
+            disabled={pending || entitlement.isUnlocked}
             onClick={async () => {
-              const res = await purchaseMobilePro();
-              onUpdateEntitlement(res.state);
-              if (res.message) onNotify(res.state.isUnlocked ? 'ok' : 'error', res.message);
-              if (res.state.isUnlocked) onClose();
+              setPending(true);
+              try {
+                const res = await purchaseMobilePro();
+                onUpdateEntitlement(res.state);
+                if (res.message) onNotify(res.state.isUnlocked ? 'ok' : 'error', res.message);
+                if (res.state.isUnlocked) onClose();
+              } finally {
+                setPending(false);
+              }
             }}
             className="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--accent)] text-white disabled:opacity-50"
           >
-            {entitlement.isUnlocked ? 'Pro 활성화됨' : 'Pro 잠금 해제'}
+            {entitlement.isUnlocked ? 'Pro 활성화됨' : `Pro 잠금 해제${priceSuffix}`}
           </button>
         </div>
       </div>
