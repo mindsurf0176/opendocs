@@ -97,6 +97,7 @@ export function App() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [recentDocs, setRecentDocs] = useState<StoredDocRecord[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarSide, setSidebarSide] = useState<'left' | 'right'>('left');
   const [dark, setDark] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -685,9 +686,12 @@ export function App() {
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
             type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
+            onClick={() => {
+              setSidebarSide('left');
+              setSidebarOpen((v) => (sidebarSide === 'left' ? !v : true));
+            }}
             className="toolbar-icon-btn max-sm:w-11 max-sm:h-11"
-            aria-expanded={sidebarOpen}
+            aria-expanded={sidebarOpen && sidebarSide === 'left'}
             aria-label="문서 목록 열기"
             title="문서 목록"
           >
@@ -851,7 +855,13 @@ export function App() {
               className="fixed inset-0 z-30 bg-black/25 lg:hidden"
               onClick={() => setSidebarOpen(false)}
             />
-            <aside className="fixed lg:static inset-y-0 left-0 z-40 w-72 max-w-[calc(100%-2rem)] safe-top safe-bottom border-r border-[var(--border)] bg-[var(--surface)] flex flex-col shrink-0 shadow-lg lg:shadow-none">
+            <aside
+              className={`fixed lg:static inset-y-0 z-40 w-72 max-w-[calc(100%-2rem)] safe-top safe-bottom bg-[var(--surface)] flex flex-col shrink-0 shadow-lg lg:shadow-none ${
+                sidebarSide === 'right'
+                  ? 'right-0 border-l border-[var(--border)] lg:left-0 lg:right-auto lg:border-l-0 lg:border-r'
+                  : 'left-0 border-r border-[var(--border)]'
+              }`}
+            >
               <div className="h-12 px-3 border-b border-[var(--border)] flex items-center justify-between lg:hidden">
                 <span className="text-sm font-semibold">워크스페이스</span>
                 <button
@@ -1169,10 +1179,13 @@ export function App() {
           </button>
           <button
             type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
+            onClick={() => {
+              setSidebarSide('right');
+              setSidebarOpen((v) => (sidebarSide === 'right' ? !v : true));
+            }}
             className="mobile-action-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] text-[var(--text-secondary)]"
             title="문서 목록 및 추가 도구"
-            aria-expanded={sidebarOpen}
+            aria-expanded={sidebarOpen && sidebarSide === 'right'}
           >
             <Menu className="w-4 h-4" />
             <span>더 보기</span>
