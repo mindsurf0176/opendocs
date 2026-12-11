@@ -335,9 +335,14 @@ export function App() {
               : undefined
           : undefined;
         const hasNativeTarget = Boolean(activeDoc.nativePath || activeDoc.nativeHandle);
+        const pptxInPlace =
+          activeDoc.format === 'pptx' &&
+          payload.kind === 'presentation' &&
+          Boolean(payload.data.inPlaceLayoutPatched);
         const protectOriginalDoc = Boolean(
           !options?.forceSaveAs &&
             !unchangedOriginal &&
+            !pptxInPlace &&
             hasNativeTarget &&
             targetFmt === activeDoc.format &&
             (Boolean(xlsxStrategy?.lossy) ||

@@ -83,7 +83,7 @@ test('PPTX original view draws masters and charts locally without changing the f
   await page.getByRole('button', { name: '다음 슬라이드' }).click();
   await expect(canvas).toHaveAccessibleName('원본 슬라이드 2');
   await expect(canvas).toBeVisible();
-  expect(await canvas.evaluate((element) =>
+  await expect.poll(async () => await canvas.evaluate((element) =>
     [...(element as HTMLCanvasElement).getContext('2d')!.getImageData(10, 10, 1, 1).data],
   )).toEqual([37, 106, 71, 255]);
   await expect(page.getByTitle('저장되지 않은 변경사항')).toHaveCount(0);
@@ -100,10 +100,10 @@ test('PPTX original view draws masters and charts locally without changing the f
   await page.getByTitle('표 추가').click();
   await expect(page.getByTestId('slide-element').last().locator('tr')).toHaveCount(3);
   await layout.click();
-  await expect(page.getByTestId('pptx-layout-view')).toContainText('저장하지 않은 편집은 표시되지 않습니다.');
+  await expect(page.getByTestId('pptx-layout-view')).toContainText('텍스트를 두 번 클릭하면 원본 위에서 편집합니다.');
   await page.keyboard.press('ControlOrMeta+z');
   await edit.click();
-  await expect(page.getByTestId('slide-element').last().locator('tr')).toHaveCount(3);
+  await expect(page.getByTestId('slide-element')).toHaveCount(1);
   expect(errors).toEqual([]);
   expect(network).toEqual([]);
 });
@@ -194,8 +194,8 @@ test('PPTX view and print fall back to the editor if the WASM asset fails', asyn
   await page.route('**/pptx_parser_bg-*.wasm', (route) => route.abort());
   await openDeck(page, await makeDeck());
   await page.getByTestId('pptx-mode-layout').click();
-  await expect(page.getByText('원본 양식을 표시할 수 없습니다.')).toBeVisible({ timeout: 20_000 });
-  await page.getByRole('button', { name: '편집으로 돌아가기' }).click();
+  await expect(page.getByText('원본 슬라이드를 표시하지 못했습니다.')).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: '슬라이드 편집으로 이동' }).click();
   await expect(page.getByTestId('slide-element')).toHaveCount(1);
   await page.getByTestId('print-modal-btn').click();
   const modal = page.getByTestId('print-modal');

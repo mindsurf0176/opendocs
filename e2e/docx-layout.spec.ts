@@ -121,7 +121,7 @@ test('DOCX original view renders page breaks, headers, footers and table shading
   await page.keyboard.type(' Edited');
   await expect(editor).toContainText('Edited');
   await layout.click();
-  await expect(page.getByTestId('docx-layout-view')).toContainText('저장하지 않은 편집은 표시되지 않습니다.');
+  await expect(page.getByTestId('docx-layout-view')).toContainText('편집 양식 · 직접 편집');
   await page.getByRole('button', { name: '찾기', exact: true }).click();
   await expect(editor).toBeVisible();
   await expect(editor).toContainText('Edited');
@@ -135,7 +135,7 @@ test('DOCX original view renders page breaks, headers, footers and table shading
   await expect(page.getByTitle('저장되지 않은 변경사항')).toHaveCount(0);
   await layout.click();
   await expect(canvas).toBeVisible();
-  await expect(page.getByTestId('docx-layout-view')).toContainText('읽기 전용');
+  await expect(page.getByTestId('docx-layout-view')).toContainText('원본 양식 · 직접 편집');
   expect((await measurePage()).header).toBe(0);
   expect(errors).toEqual([]);
   expect(externalRequests).toEqual([]);

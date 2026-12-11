@@ -126,6 +126,8 @@ export interface PresentationModel {
   activeSlideIndex: number;
   /** Original .pptx bytes retained for lossless in-place XML patching */
   originalBytes?: Uint8Array;
+  /** True when originalBytes already holds the latest lossless in-place XML edits */
+  inPlaceLayoutPatched?: boolean;
   /** Original OOXML features that model-rebuild cannot preserve */
   preservedFeatures?: string[];
 }

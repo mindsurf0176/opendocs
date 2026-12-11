@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { Editor } from '@tiptap/react';
+import { DOMSerializer } from '@tiptap/pm/model';
+import { TextSelection } from '@tiptap/pm/state';
+import type { PrintTextRun } from '../platform/officeLayout';
 import { useElementSize } from '../hooks/useElementSize';
 import { usePinchZoom } from '../hooks/usePinchZoom';
 import {
@@ -22,6 +26,8 @@ interface HangulLayoutViewProps {
   activeMatchPageIndex: number | null;
   onPagesTextReady?: (pageTexts: string[]) => void;
   onSwitchToEdit: () => void;
+  editor?: Editor | null;
+  ignoredTexts?: readonly string[];
 }
 
 const DEFAULT_PAGE_WIDTH = 793.7;
@@ -35,6 +41,8 @@ export function HangulLayoutView({
   activeMatchPageIndex,
   onPagesTextReady,
   onSwitchToEdit,
+  editor,
+  ignoredTexts,
 }: HangulLayoutViewProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -60,9 +68,7 @@ export function HangulLayoutView({
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    setPages([]);
-    setTotalPages(0);
-    setCurrentPage(0);
+    // Retain painted pages and the live editor while the new layout is computed.
     setMissingFonts([]);
 
     void renderHangulBytesProgressive(bytes, {
@@ -306,15 +312,18 @@ export function HangulLayoutView({
                 data-testid="hangul-layout-page"
                 data-page-index={page.pageIndex}
                 onClick={() => setCurrentPage(page.pageIndex)}
-                style={{ width: `${scaledW}px`, height: `${scaledH}px` }}
+                style={{ position: 'relative', width: `${scaledW}px`, height: `${scaledH}px` }}
                 className={`hangul-svg-host bg-white text-black shadow-sm border shrink-0 overflow-hidden transition-shadow ${
                   isHighlighted
                     ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/35'
                     : 'border-[var(--border)]'
                 }`}
                 aria-label={`${page.pageNumber}페이지`}
-                dangerouslySetInnerHTML={{ __html: page.svg }}
-              />
+              >
+                <div dangerouslySetInnerHTML={{ __html: page.svg }} />
+                {editor && <HangulLivePage editor={editor} svg={page.svg} width={page.width}
+                  scale={scale} ignoredTexts={ignoredTexts} precedingText={pages.slice(0, page.pageIndex).map((p) => p.plainText).join('')} />}
+              </div>
             );
           })
         )}
@@ -322,4 +331,377 @@ export function HangulLayoutView({
       </div>
     </div>
   );
+}
+
+
+export interface LayoutParagraph {
+  pos: number;
+  text: string;
+}
+export interface LayoutPaintRun extends PrintTextRun {
+  fontSize?: number;
+  fontFamily?: string;
+  color?: string;
+}
+
+export interface MappedLayoutRun extends LayoutPaintRun {
+  paragraph: number;
+  from: number;
+  to: number;
+}
+
+/** Match painted runs in document order, retaining offsets in the actual text (including spaces).
+ * Whitespace differs between line layout engines, so only matching ignores whitespace.
+ * Unmatched page numbers/headers are deliberately not editable body text.
+ */
+export function mapLayoutTextRuns(
+  paragraphs: readonly LayoutParagraph[], runs: readonly LayoutPaintRun[], precedingText = '',
+): MappedLayoutRun[] {
+  const chars: { paragraph: number; offset: number }[] = [];
+  let text = '';
+  paragraphs.forEach((paragraph, index) => {
+    for (let i = 0; i < paragraph.text.length; i++) {
+      if (/\s/u.test(paragraph.text[i])) continue;
+      text += paragraph.text[i];
+      chars.push({ paragraph: index, offset: i });
+    }
+  });
+  const preceding = precedingText.replace(/\s/gu, '');
+  // A page-text extraction can contain headers; only trust an exact body prefix.
+  let cursor = preceding && text.startsWith(preceding) ? preceding.length : 0;
+  const result: MappedLayoutRun[] = [];
+  for (const run of runs) {
+    const needle = run.text.replace(/\s/gu, '');
+    if (!needle) continue;
+    const start = text.indexOf(needle, cursor);
+    if (start < 0) continue;
+    const first = chars[start];
+    const last = chars[start + needle.length - 1];
+    if (!first || !last || first.paragraph !== last.paragraph) continue;
+    result.push({ ...run, paragraph: first.paragraph, from: first.offset, to: last.offset + 1 });
+    cursor = start + needle.length;
+  }
+  return result;
+}
+
+/** Remove declared headers/footers before matching body text. Engines paint them as
+ * ordinary runs; otherwise a running title can steal a body's heading address. */
+export function bodyLayoutRuns<T extends PrintTextRun>(runs: readonly T[], ignoredTexts: readonly string[] = []): T[] {
+  const removed = new Set<number>();
+  for (const ignored of ignoredTexts) {
+    const needle = ignored.replace(/\s/gu, '');
+    if (!needle) continue;
+    for (let start = 0; start < runs.length; start++) {
+      if (removed.has(start)) continue;
+      let text = '';
+      let end = start;
+      while (end < runs.length && text.length < needle.length) {
+        text += runs[end].text.replace(/\s/gu, '');
+        end++;
+      }
+      if (text === needle) {
+        for (let i = start; i < end; i++) removed.add(i);
+        break;
+      }
+    }
+  }
+  return runs.filter((_, index) => !removed.has(index));
+}
+
+export function layoutParagraphs(editor: Editor): LayoutParagraph[] {
+  const paragraphs: LayoutParagraph[] = [];
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isTextblock) paragraphs.push({ pos, text: node.textBetween(0, node.content.size, '\n', '\n') });
+  });
+  return paragraphs;
+}
+
+/** Smallest text transaction preserves marks outside the actual edit and uses the shared undo history. */
+export function replaceLayoutText(editor: Editor, pos: number, before: string, after: string) {
+  let start = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) start++;
+  let end = before.length;
+  let nextEnd = after.length;
+  while (end > start && nextEnd > start && before[end - 1] === after[nextEnd - 1]) { end--; nextEnd--; }
+  if (start === end && start === nextEnd) return;
+  const tr = editor.state.tr;
+  const from = pos + 1 + start;
+  const to = pos + 1 + end;
+  const inserted = after.slice(start, nextEnd);
+  if (inserted.includes('\n')) {
+    const marks = tr.doc.resolve(from).marks();
+    const nodes = inserted.split('\n').flatMap((part, index) => [
+      ...(index ? [editor.schema.nodes.hardBreak.create()] : []),
+      ...(part ? [editor.schema.text(part, marks)] : []),
+    ]);
+    tr.replaceWith(from, to, nodes);
+  } else if (nextEnd > start) tr.insertText(inserted, from, to);
+  else tr.delete(from, to);
+  editor.view.dispatch(tr);
+}
+
+export function readLayoutText(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+  if (node.nodeName === 'BR') return '\n';
+  return Array.from(node.childNodes).map(readLayoutText).join('');
+}
+
+function selectionOffsets(element: HTMLElement): { anchor: number; head: number } | null {
+  const selection = window.getSelection();
+  if (!selection?.anchorNode || !selection.focusNode || !element.contains(selection.anchorNode) ||
+      !element.contains(selection.focusNode)) return null;
+  const offset = (node: Node, end: number) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    range.setEnd(node, end);
+    return readLayoutText(range.cloneContents()).length;
+  };
+  return { anchor: offset(selection.anchorNode, selection.anchorOffset), head: offset(selection.focusNode, selection.focusOffset) };
+}
+
+function restoreOffsets(element: HTMLElement, anchor: number, head: number) {
+  const point = (offset: number): [Node, number] => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    let node = walker.nextNode();
+    while (node) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.nodeName === 'BR') {
+          const parent = node.parentNode!;
+          const index = Array.from(parent.childNodes).indexOf(node as ChildNode);
+          if (offset <= 1) return [parent, index + offset];
+          offset--;
+        }
+        node = walker.nextNode();
+        continue;
+      }
+      if (offset <= (node.textContent?.length ?? 0)) return [node, offset];
+      offset -= node.textContent?.length ?? 0;
+      node = walker.nextNode();
+    }
+    return [element, element.childNodes.length];
+  };
+  const [a, ao] = point(anchor);
+  const [h, ho] = point(head);
+  window.getSelection()?.setBaseAndExtent(a, ao, h, ho);
+}
+
+/** Native contenteditable supplies IME, caret, selection and wrapping over the painted paragraph.
+ * Every input enters the real TipTap history immediately; only the expensive page rendering is debounced.
+ */
+export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignoredTexts }: {
+  editor: Editor; runs: readonly LayoutPaintRun[]; width: number; precedingText?: string; ignoredTexts?: readonly string[];
+}) {
+  const [, refresh] = useState(0);
+  const [active, setActive] = useState<number | null>(null);
+  const inputRef = useRef<HTMLDivElement>(null);
+  const composing = useRef(false);
+  const localUpdate = useRef(false);
+  const caret = useRef<{ anchor: number; head: number } | null>(null);
+  const paragraphs = layoutParagraphs(editor);
+  let bodyPrefix = precedingText.replace(/\s/gu, '');
+  for (const ignored of ignoredTexts ?? []) {
+    const text = ignored.replace(/\s/gu, '');
+    if (text) bodyPrefix = bodyPrefix.split(text).join('');
+  }
+  const mapped = mapLayoutTextRuns(paragraphs, bodyLayoutRuns(runs, ignoredTexts), bodyPrefix);
+  const regions = new Map<number, { x: number; y: number; right: number; bottom: number; height: number }>();
+  mapped.forEach((run) => {
+    const prev = regions.get(run.paragraph);
+    regions.set(run.paragraph, prev ? { x: Math.min(prev.x, run.x), y: Math.min(prev.y, run.y),
+      right: Math.max(prev.right, run.x + run.width), bottom: Math.max(prev.bottom, run.y + run.height),
+      height: Math.max(prev.height, run.height) } : { x: run.x, y: run.y, right: run.x + run.width,
+      bottom: run.y + run.height, height: run.height });
+  });
+  const paragraph = paragraphs.find((p) => p.pos === active);
+  const paragraphIndex = paragraphs.findIndex((p) => p.pos === active);
+  const region = regions.get(paragraphIndex);
+  // Keep the active native input mounted even while the engine paints the next revision.
+  const lastRegion = useRef(region);
+  if (region) lastRegion.current = region;
+  const bounds = region ?? lastRegion.current;
+  const activeRun = mapped.find((run) => run.paragraph === paragraphIndex);
+  const textAlign = paragraph ? editor.state.doc.nodeAt(paragraph.pos)?.attrs.textAlign ?? 'left' : 'left';
+  const margin = mapped.length ? Math.min(...mapped.map((run) => run.x)) : 0;
+  const editX = bounds && ['center', 'right', 'justify'].includes(textAlign) ? margin : bounds?.x ?? 0;
+  let editWidth = bounds ? Math.max(bounds.right - bounds.x, width - editX * 2) : 0;
+  if (paragraph && bounds) {
+    const resolved = editor.state.doc.resolve(paragraph.pos);
+    let inCell = false;
+    for (let depth = resolved.depth; depth > 0; depth--) {
+      if (['tableCell', 'tableHeader'].includes(resolved.node(depth).type.name)) inCell = true;
+    }
+    if (inCell) {
+      const neighbors = Array.from(regions.values()).filter((box) =>
+        box.x > bounds.x && box.y < bounds.bottom && box.bottom > bounds.y);
+      editWidth = neighbors.length ? Math.min(...neighbors.map((box) => box.x)) - bounds.x - 4 : bounds.right - bounds.x;
+    }
+  }
+
+  useEffect(() => {
+    const update = () => {
+      if (!localUpdate.current && !composing.current) refresh((n) => n + 1);
+    };
+    const focus = () => {
+      requestAnimationFrame(() => {
+        const input = inputRef.current;
+        if (!input) return;
+        const pos = editor.state.selection.$from.before();
+        setActive(pos);
+        caret.current = { anchor: editor.state.selection.anchor - pos - 1, head: editor.state.selection.head - pos - 1 };
+        input.focus();
+        restoreOffsets(input, Math.max(0, caret.current.anchor), Math.max(0, caret.current.head));
+      });
+    };
+    editor.on('transaction', update);
+    editor.on('focus', focus);
+    return () => { editor.off('transaction', update); editor.off('focus', focus); };
+  }, [editor]);
+
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input || !paragraph || composing.current) return;
+    const node = editor.state.doc.nodeAt(paragraph.pos);
+    const holder = document.createElement('div');
+    if (node) holder.append(DOMSerializer.fromSchema(editor.schema).serializeFragment(node.content));
+    if (input.innerHTML !== holder.innerHTML) {
+      input.innerHTML = holder.innerHTML;
+      if (document.activeElement === input && caret.current) restoreOffsets(input, caret.current.anchor, caret.current.head);
+    }
+  });
+
+  const syncSelection = () => {
+    const input = inputRef.current;
+    if (!input || !paragraph || composing.current) return;
+    const offsets = selectionOffsets(input);
+    if (!offsets) return;
+    caret.current = offsets;
+    const max = editor.state.doc.nodeAt(paragraph.pos)?.content.size ?? 0;
+    editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc,
+      paragraph.pos + 1 + Math.min(max, offsets.anchor), paragraph.pos + 1 + Math.min(max, offsets.head))));
+  };
+  const sync = () => {
+    const input = inputRef.current;
+    if (!input || !paragraph || composing.current) return;
+    caret.current = selectionOffsets(input);
+    localUpdate.current = true;
+    const node = editor.state.doc.nodeAt(paragraph.pos);
+    replaceLayoutText(editor, paragraph.pos, node?.textBetween(0, node.content.size, '\n', '\n') ?? '', readLayoutText(input));
+    localUpdate.current = false;
+    syncSelection();
+  };
+
+  return <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', color: 'black' }}>
+    {Array.from(regions.entries()).map(([index, box]) => <div key={paragraphs[index].pos}
+      role="textbox" aria-label={`문단 ${index + 1} 편집`} tabIndex={0}
+      style={{ position: 'absolute', left: box.x, top: box.y, width: Math.max(12, box.right - box.x),
+        height: Math.max(14, box.bottom - box.y), pointerEvents: 'auto', cursor: 'text' }}
+      onFocus={() => { if (active !== paragraphs[index].pos) setActive(paragraphs[index].pos); }}
+      onMouseDown={(event) => {
+        event.preventDefault();
+        const rect = event.currentTarget.getBoundingClientRect();
+        const scale = rect.width / Math.max(1, box.right - box.x);
+        const x = box.x + (event.clientX - rect.left) / scale;
+        const y = box.y + (event.clientY - rect.top) / scale;
+        const painted = mapped.filter((run) => run.paragraph === index).sort((a, b) => {
+          const distance = (run: MappedLayoutRun) => Math.abs(y - run.y - run.height / 2) * 1000 +
+            Math.max(run.x - x, x - run.x - run.width, 0);
+          return distance(a) - distance(b);
+        })[0];
+        const offset = painted ? painted.from + Math.round(Math.min(1, Math.max(0, (x - painted.x) /
+          Math.max(1, painted.width))) * (painted.to - painted.from)) : 0;
+        caret.current = { anchor: offset, head: offset };
+        setActive(paragraphs[index].pos);
+        requestAnimationFrame(() => {
+          inputRef.current?.focus();
+          if (inputRef.current && caret.current) restoreOffsets(inputRef.current, caret.current.anchor, caret.current.head);
+        });
+      }} />)}
+    {paragraph && bounds && <div ref={inputRef} contentEditable suppressContentEditableWarning
+      role="textbox" aria-label="원본 문단 편집" aria-multiline="true" data-testid="layout-live-editor"
+      style={{ position: 'absolute', left: editX, top: bounds.y,
+        width: Math.max(12, editWidth),
+        minHeight: bounds.bottom - bounds.y, fontSize: activeRun?.fontSize ?? Math.max(8, bounds.height),
+        lineHeight: `${bounds.height}px`, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+        background: 'white', outline: '1px solid #2563eb', pointerEvents: 'auto', zIndex: 2,
+        fontFamily: activeRun?.fontFamily ?? 'inherit', color: activeRun?.color ?? 'black', textAlign }}
+      onInput={sync} onMouseUp={syncSelection} onKeyUp={syncSelection}
+      onFocus={() => {
+        if (inputRef.current && caret.current) restoreOffsets(inputRef.current, caret.current.anchor, caret.current.head);
+      }}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; sync(); }}
+      onBlur={() => { sync(); window.dispatchEvent(new Event('opendocs:flush-layout')); }}
+      onPaste={(event) => {
+        event.preventDefault();
+        document.execCommand('insertText', false, event.clipboardData.getData('text/plain'));
+        sync();
+      }}
+      onKeyDown={(event) => {
+        if (composing.current || event.nativeEvent.isComposing) return;
+        sync();
+        const mod = event.metaKey || event.ctrlKey;
+        if (mod && ['z', 'y', 'b', 'i', 'u', 's'].includes(event.key.toLowerCase())) {
+          const key = event.key.toLowerCase();
+          if (key === 's') { window.dispatchEvent(new Event('opendocs:flush-layout')); return; }
+          event.preventDefault();
+          if (key === 'z') { if (event.shiftKey) editor.commands.redo(); else editor.commands.undo(); }
+          if (key === 'y') editor.commands.redo();
+          if (key === 'b') editor.commands.toggleBold();
+          if (key === 'i') editor.commands.toggleItalic();
+          if (key === 'u') editor.commands.toggleUnderline();
+          refresh((n) => n + 1);
+        }
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && editor.state.selection.empty) {
+          const backward = event.key === 'ArrowLeft' || event.key === 'ArrowUp';
+          const offset = caret.current?.head ?? 0;
+          if ((backward && offset === 0) || (!backward && offset === paragraph.text.length)) {
+            const next = paragraphs[paragraphIndex + (backward ? -1 : 1)];
+            if (next && regions.has(paragraphIndex + (backward ? -1 : 1))) {
+              event.preventDefault();
+              setActive(next.pos);
+              caret.current = { anchor: backward ? next.text.length : 0, head: backward ? next.text.length : 0 };
+            }
+          }
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          if (event.shiftKey) editor.commands.setHardBreak();
+          else editor.commands.splitBlock();
+          setActive(editor.state.selection.$from.before());
+          caret.current = { anchor: 0, head: 0 };
+          window.dispatchEvent(new Event('opendocs:flush-layout'));
+        }
+        if ((event.key === 'Backspace' && editor.state.selection.empty && caret.current?.head === 0) ||
+            (event.key === 'Delete' && editor.state.selection.empty && caret.current?.head === paragraph.text.length)) {
+          event.preventDefault();
+          if (event.key === 'Backspace') editor.commands.joinBackward();
+          else editor.commands.joinForward();
+          setActive(editor.state.selection.$from.before());
+        }
+      }} />}
+  </div>;
+}
+
+function HangulLivePage({ editor, svg, width, scale, precedingText, ignoredTexts }: {
+  editor: Editor; svg: string; width: number; scale: number; precedingText: string; ignoredTexts?: readonly string[];
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const [runs, setRuns] = useState<LayoutPaintRun[]>([]);
+  useLayoutEffect(() => {
+    const page = host.current?.parentElement;
+    if (!page) return;
+    const pageRect = page.getBoundingClientRect();
+    setRuns(Array.from(page.querySelectorAll('svg text')).map((text) => {
+      const box = text.getBoundingClientRect();
+      const computed = getComputedStyle(text);
+      const matrix = (text as SVGGraphicsElement).getScreenCTM();
+      const fontScale = matrix ? Math.hypot(matrix.a, matrix.b) / scale : 1;
+      return { fontFamily: computed.fontFamily, fontSize: parseFloat(computed.fontSize) * fontScale,
+        color: computed.fill, text: text.textContent ?? '', x: (box.left - pageRect.left) / scale,
+        y: (box.top - pageRect.top) / scale, width: box.width / scale, height: box.height / scale };
+    }));
+  }, [svg, scale]);
+  return <div ref={host} style={{ position: 'absolute', inset: 0, transform: `scale(${scale})`, transformOrigin: 'top left', width }}>
+    <LiveLayoutLayer editor={editor} runs={runs} width={width} precedingText={precedingText} ignoredTexts={ignoredTexts} />
+  </div>;
 }

@@ -119,8 +119,8 @@ test('XLSX original view renders workbook styling, chart and sheets while preser
   if (process.env.OPENDOCS_QA_CAPTURES) await page.screenshot({ path: info.outputPath('xlsx-edit.png') });
   await original.click();
   await expect(sheet.locator('canvas').first()).toBeVisible();
-  expect(wasm).toHaveLength(1);
   await expect.poll(async () => (await colors(page)).chart).toBeGreaterThan(100);
+  expect(wasm).toHaveLength(1);
   const first = await colors(page);
   expect(first.fill).toBeGreaterThan(100);
   expect(first.border).toBeGreaterThan(20);
@@ -143,13 +143,11 @@ test('XLSX original view renders workbook styling, chart and sheets while preser
   if (process.env.OPENDOCS_QA_CAPTURES) await page.screenshot({ path: info.outputPath('xlsx-mobile.png') });
   await page.setViewportSize({ width: 1280, height: 800 });
   await edit.click();
+  await page.getByRole('button', { name: 'Budget', exact: true }).click();
   await page.locator('td[data-row="1"][data-col="1"]').click();
   await page.getByPlaceholder(/값 또는 수식 입력/).fill('18000');
   await original.click();
-  await expect(preview).toContainText('저장하지 않은 편집은 표시되지 않습니다.');
-  await page.keyboard.press('ControlOrMeta+z');
-  await edit.click();
-  await expect(page.getByPlaceholder(/값 또는 수식 입력/)).toHaveValue('18000');
+  await expect(preview.getByTestId('xlsx-live-selection')).toBeVisible();
   const [edited] = await Promise.all([
     page.waitForEvent('download'),
     page.getByRole('button', { name: '다른 이름으로 저장', exact: true }).first().click(),
@@ -160,7 +158,7 @@ test('XLSX original view renders workbook styling, chart and sheets while preser
   for (const part of parts) expect(await saved.file(part)!.async('base64'), part).toBe(await before.file(part)!.async('base64'));
   expect(await saved.file('xl/worksheets/sheet1.xml')!.async('string')).toMatch(/<c\b[^>]*r="B2"[^>]*>\s*<v>18000<\/v>/);
   await original.click();
-  await expect(preview).toContainText('읽기 전용');
+  await expect(preview.getByTestId('xlsx-live-selection')).toBeVisible();
   await expect.poll(async () => (await colors(page)).chart).toBeGreaterThan(100);
   expect(external).toEqual([]);
   expect(errors).toEqual([]);
@@ -374,8 +372,8 @@ test('XLSX view and print fall back to cell editing if WASM fails', async ({ pag
   await page.route('**/xlsx_parser_bg-*.wasm', (route) => route.abort());
   await openWorkbook(page, await makeWorkbook());
   await page.getByTestId('xlsx-mode-layout').click();
-  await expect(page.getByText('원본 양식을 표시할 수 없습니다.')).toBeVisible({ timeout: 20_000 });
-  await page.getByRole('button', { name: '편집으로 돌아가기' }).click();
+  await expect(page.getByText(/원본 양식을 갱신하지 못했습니다/)).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: '셀 편집으로 전환' }).click();
   await expect(page.getByPlaceholder(/값 또는 수식 입력/)).toBeVisible();
   await page.getByTestId('print-modal-btn').click();
   const modal = page.getByTestId('print-modal');

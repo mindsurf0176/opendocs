@@ -36,7 +36,7 @@ import {
 import type { PresentationModel, SlideData, SlideElement } from '../types/document';
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
-import { OfficeLayoutView } from '../components/OfficeLayoutView';
+import { PptxWysiwygOverlay } from '../components/PptxWysiwygOverlay';
 
 interface PresentationEditorProps {
   docId: string;
@@ -64,9 +64,9 @@ export function PresentationEditor({
   const layoutActive = layoutDocId === docId && Boolean(model.originalBytes);
   const history = useUndoHistory(
     model,
-    (next) => onChange({ ...next, originalBytes: model.originalBytes }),
+    (next) => onChange(next),
     docId,
-    !layoutActive,
+    true,
   );
   const slideIdx = Math.min(model.activeSlideIndex, Math.max(0, model.slides.length - 1));
   const slide = model.slides[slideIdx];
@@ -156,7 +156,7 @@ export function PresentationEditor({
 
   const updateSlide = (updater: (s: SlideData) => SlideData, recordHistory = true) => {
     const nextSlides = model.slides.map((s, i) => (i === slideIdx ? updater(s) : s));
-    const nextModel = { ...model, slides: nextSlides };
+    const nextModel = { ...model, slides: nextSlides, inPlaceLayoutPatched: false };
     if (recordHistory) history.push(nextModel);
     else onChange(nextModel);
   };
@@ -209,7 +209,7 @@ export function PresentationEditor({
       newSlide,
       ...model.slides.slice(slideIdx + 1),
     ];
-    history.push({ ...model, slides: nextSlides, activeSlideIndex: slideIdx + 1 });
+    history.push({ ...model, slides: nextSlides, activeSlideIndex: slideIdx + 1, inPlaceLayoutPatched: false });
     setSelectedElId(null);
   };
 
@@ -227,7 +227,7 @@ export function PresentationEditor({
       copy,
       ...model.slides.slice(slideIdx + 1),
     ];
-    history.push({ ...model, slides: nextSlides, activeSlideIndex: slideIdx + 1 });
+    history.push({ ...model, slides: nextSlides, activeSlideIndex: slideIdx + 1, inPlaceLayoutPatched: false });
   };
 
   const deleteSlide = () => {
@@ -237,6 +237,7 @@ export function PresentationEditor({
       ...model,
       slides: nextSlides,
       activeSlideIndex: Math.max(0, slideIdx - 1),
+      inPlaceLayoutPatched: false,
     });
     setSelectedElId(null);
   };
@@ -247,7 +248,7 @@ export function PresentationEditor({
     const nextSlides = [...model.slides];
     const [removed] = nextSlides.splice(slideIdx, 1);
     nextSlides.splice(target, 0, removed);
-    history.push({ ...model, slides: nextSlides, activeSlideIndex: target });
+    history.push({ ...model, slides: nextSlides, activeSlideIndex: target, inPlaceLayoutPatched: false });
   };
 
   const addTextBox = () => {
@@ -557,7 +558,13 @@ export function PresentationEditor({
         <div className="editor-subbar flex items-center px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] shrink-0">
           {modeSwitcher}
         </div>
-        <OfficeLayoutView key={docId} format="pptx" bytes={model.originalBytes} dirty={Boolean(dirty)} onSwitchToEdit={switchToEdit} />
+        <PptxWysiwygOverlay
+          key={docId}
+          model={model}
+          dirty={Boolean(dirty)}
+          onChange={(next) => (next.inPlaceLayoutPatched ? onChange(next) : history.push(next))}
+          onSwitchToEdit={switchToEdit}
+        />
       </div>
     );
   }

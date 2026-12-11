@@ -342,6 +342,9 @@ function stripHash(hex?: string): string | undefined {
 }
 
 export async function serializePptx(model: PresentationModel): Promise<Uint8Array> {
+  if (model.inPlaceLayoutPatched && model.originalBytes) {
+    return model.originalBytes;
+  }
   const pptx = new PptxGenJS();
   pptx.layout = model.aspectRatio === '4:3' ? 'LAYOUT_4x3' : 'LAYOUT_16x9';
   const slideW = model.aspectRatio === '4:3' ? 10 : 10;

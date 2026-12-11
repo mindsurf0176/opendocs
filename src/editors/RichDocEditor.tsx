@@ -44,10 +44,11 @@ import {
   FileText,
   Eye,
   Edit3,
-  Loader2,
 } from 'lucide-react';
 import type { DocumentFormat, RichDocumentModel } from '../types/document';
 import { serializeHwpx } from '../formats/hwpx';
+import { serializeDocx } from '../formats/docx';
+import { patchDocxInPlace, patchHwpxInPlace } from '../formats/inPlaceXml';
 import { HangulLayoutView } from '../components/HangulLayoutView';
 import { OfficeLayoutView } from '../components/OfficeLayoutView';
 import { FindBar } from '../components/FindBar';
@@ -162,6 +163,8 @@ export function RichDocEditor({
     isHangul && Boolean(model.originalBytes) ? 'layout' : 'edit',
   );
   const [editedPreviewBytes, setEditedPreviewBytes] = useState<Uint8Array | null>(null);
+  const previewBaseline = useRef({ docId, model });
+  const [previewError, setPreviewError] = useState('');
   const [hangulPageTexts, setHangulPageTexts] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
@@ -172,6 +175,12 @@ export function RichDocEditor({
   const isHangulLayoutActive = isHangul && viewMode === 'layout';
   const isDocxLayoutActive = canViewDocxLayout && viewMode === 'layout' && !findOpen;
   const isLayoutActive = isHangulLayoutActive || isDocxLayoutActive;
+  const ignoredLayoutTexts = useMemo(() => [model.headerText ?? '', model.footerText ?? ''], [model.headerText, model.footerText]);
+
+  const latestModelRef = useRef(model);
+  latestModelRef.current = model;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
   const editor = useEditor({
     extensions: [
@@ -192,8 +201,8 @@ export function RichDocEditor({
     ],
     content: model.html,
     onUpdate: ({ editor: ed }) => {
-      onChange({
-        ...model,
+      onChangeRef.current({
+        ...latestModelRef.current,
         html: ed.getHTML(),
       });
     },
@@ -213,38 +222,33 @@ export function RichDocEditor({
   }, [canViewDocxLayout, findOpen]);
 
   useEffect(() => {
-    if (!isHangul || viewMode !== 'layout') {
-      return;
-    }
+    if (previewBaseline.current.docId !== docId) previewBaseline.current = { docId, model };
+    if (!isLayoutActive) return;
     if (!dirty && model.originalBytes) {
+      // Compare edits against the editor's normalized HTML, while patching the untouched source ZIP.
+      previewBaseline.current = { docId, model: { ...model, html: editor?.getHTML() ?? model.html } };
       setEditedPreviewBytes(null);
       return;
     }
     let cancelled = false;
-    void serializeHwpx(model.html, {
-      headerText: model.headerText,
-      footerText: model.footerText,
-      originalBytes: model.originalFormat === 'hwpx' ? model.originalBytes : undefined,
-    })
-      .then((bytes) => {
-        if (!cancelled) setEditedPreviewBytes(bytes);
-      })
-      .catch(() => {
-        // Keep fallback editor mode available if serialization fails
+    const render = () => {
+      void serializeLiveLayout(model, previewBaseline.current.model).then((bytes) => {
+        if (cancelled) return;
+        setEditedPreviewBytes(bytes);
+        setPreviewError('');
+      }).catch((error: unknown) => {
+        if (!cancelled) setPreviewError(error instanceof Error ? error.message : '편집 양식 생성 실패');
       });
+    };
+    const timer = window.setTimeout(render, 150);
+    const flush = () => { window.clearTimeout(timer); render(); };
+    window.addEventListener('opendocs:flush-layout', flush);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('opendocs:flush-layout', flush);
     };
-  }, [
-    isHangul,
-    viewMode,
-    dirty,
-    model.html,
-    model.headerText,
-    model.footerText,
-    model.originalFormat,
-    model.originalBytes,
-  ]);
+  }, [docId, isLayoutActive, dirty, model, editor]);
 
   useEffect(() => {
     if (!editor) return;
@@ -437,7 +441,7 @@ export function RichDocEditor({
         onReplaceAll={replaceAll}
       />
       {/* Formatting Ribbon */}
-      <div className="editor-subbar flex items-center gap-1 px-2.5 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
+      <div onMouseDown={(event) => { if (isLayoutActive && (event.target as HTMLElement).closest('button')) event.preventDefault(); }} className="editor-subbar flex items-center gap-1 px-2.5 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
         {(isHangul || canViewDocxLayout) && (
           <>
             <div
@@ -477,7 +481,7 @@ export function RichDocEditor({
           </>
         )}
 
-        {!isLayoutActive && (
+        {(
           <>
         <button
           type="button"
@@ -987,37 +991,24 @@ export function RichDocEditor({
         </div>
       )}
 
+      {previewError && isLayoutActive && <div role="alert" className="px-3 py-2 text-xs text-rose-700">
+        원본 화면 갱신 실패: {previewError}
+      </div>}
       {isDocxLayoutActive && model.originalBytes && (
-        <OfficeLayoutView key={docId} format="docx" bytes={model.originalBytes}
+        <OfficeLayoutView key={docId} format="docx" bytes={editedPreviewBytes ?? model.originalBytes} editor={editor} ignoredTexts={ignoredLayoutTexts}
           dirty={Boolean(dirty)} onSwitchToEdit={() => setViewMode('edit')} />
       )}
 
-      {/* Hangul Original Layout Viewer (when active) */}
-      {isHangulLayoutActive && (
-        !dirty && model.originalBytes ? (
-          <HangulLayoutView
-            bytes={model.originalBytes}
-            format={format === 'hwp' ? 'hwp' : 'hwpx'}
-            isEditedPreview={false}
-            activeMatchPageIndex={activeHangulMatchPageIndex}
-            onPagesTextReady={setHangulPageTexts}
-            onSwitchToEdit={() => setViewMode('edit')}
-          />
-        ) : editedPreviewBytes ? (
-          <HangulLayoutView
-            bytes={editedPreviewBytes}
-            format="hwpx"
-            isEditedPreview={Boolean(dirty)}
-            activeMatchPageIndex={activeHangulMatchPageIndex}
-            onPagesTextReady={setHangulPageTexts}
-            onSwitchToEdit={() => setViewMode('edit')}
-          />
-        ) : (
-          <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-2.5 text-xs text-[var(--text-secondary)] bg-[var(--canvas)]">
-            <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)]" />
-            <span>한글 편집 미리보기 생성 중…</span>
-          </div>
-        )
+      {isHangulLayoutActive && (editedPreviewBytes || model.originalBytes) && (
+        <HangulLayoutView
+          bytes={(editedPreviewBytes ?? model.originalBytes)!}
+          format={editedPreviewBytes || format !== 'hwp' ? 'hwpx' : 'hwp'}
+          editor={editor} ignoredTexts={ignoredLayoutTexts}
+          isEditedPreview={Boolean(dirty)}
+          activeMatchPageIndex={activeHangulMatchPageIndex}
+          onPagesTextReady={setHangulPageTexts}
+          onSwitchToEdit={() => setViewMode('edit')}
+        />
       )}
 
       {/* Paper Canvas (+ Optional Outline Sidebar) */}
@@ -1115,4 +1106,45 @@ export function RichDocEditor({
       </div>
     </div>
   );
+}
+
+
+/** Keep the original archive for uniquely addressable text-only edits. Structural and
+ * formatting edits use the existing source-aware serializer, with the original ZIP retained.
+ */
+export async function serializeLiveLayout(model: RichDocumentModel, baseline: RichDocumentModel): Promise<Uint8Array> {
+  const options = { headerText: model.headerText, footerText: model.footerText,
+    originalBytes: model.originalFormat === baseline.originalFormat ? baseline.originalBytes : model.originalBytes };
+  const parse = (html: string) => new DOMParser().parseFromString(html, 'text/html');
+  const before = parse(baseline.html);
+  const after = parse(model.html);
+  const shape = (doc: Document) => {
+    const clone = doc.body.cloneNode(true) as HTMLElement;
+    const walker = doc.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) { node.textContent = '#'; node = walker.nextNode(); }
+    return clone.innerHTML;
+  };
+  if (options.originalBytes && model.originalFormat !== 'hwp' && shape(before) === shape(after) &&
+      model.headerText === baseline.headerText && model.footerText === baseline.footerText) {
+    const oldBlocks = Array.from(before.querySelectorAll('p,h1,h2,h3,h4,h5,h6'));
+    const newBlocks = Array.from(after.querySelectorAll('p,h1,h2,h3,h4,h5,h6'));
+    const ops: { op: 'replace_text'; find: string; replace: string; all: false }[] = [];
+    let safe = oldBlocks.length === newBlocks.length;
+    oldBlocks.forEach((block, index) => {
+      const find = block.textContent ?? '';
+      const replace = newBlocks[index]?.textContent ?? '';
+      if (find === replace) return;
+      // replace_text has no paragraph address: reject duplicate/substring collisions.
+      if (!find || (before.body.textContent ?? '').split(find).length !== 2 || /[\r\n]/.test(replace)) safe = false;
+      ops.push({ op: 'replace_text', find, replace, all: false });
+    });
+    if (ops.some((op, index) => ops.some((other, otherIndex) => index !== otherIndex && other.replace.includes(op.find)))) safe = false;
+    if (safe && ops.length) {
+      const patch = model.originalFormat === 'docx' ? patchDocxInPlace : patchHwpxInPlace;
+      const result = await patch(options.originalBytes, ops);
+      if (result && result.log.every((line) => !line.includes('0 hit(s)'))) return result.bytes;
+    }
+  }
+  return model.originalFormat === 'docx' ? serializeDocx(model.html, options) : serializeHwpx(model.html, options);
 }

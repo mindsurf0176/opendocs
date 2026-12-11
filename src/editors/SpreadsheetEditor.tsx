@@ -43,7 +43,7 @@ import {
 } from '../formats/spreadsheet';
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
-import { XlsxLayoutView } from '../components/XlsxLayoutView';
+import { XlsxWysiwygOverlay } from '../components/XlsxWysiwygOverlay';
 
 interface SpreadsheetEditorProps {
   docId: string;
@@ -78,7 +78,6 @@ const TEXT_COLOR_SWATCHES = [
 export function SpreadsheetEditor({
   docId,
   format,
-  dirty,
   model,
   onChange,
   onSelectSheet,
@@ -94,7 +93,7 @@ export function SpreadsheetEditor({
     (next) => onChange({ ...next, originalBytes: model.originalBytes,
       originalBaseline: model.originalBaseline, preservedFeatures: model.preservedFeatures }),
     docId,
-    !layoutActive,
+    true,
   );
 
   useEffect(() => {
@@ -795,11 +794,10 @@ export function SpreadsheetEditor({
         <div className="editor-subbar flex items-center px-3 py-1.5 border-b border-[var(--border)] shrink-0">
           {modeSwitcher}
         </div>
-        <XlsxLayoutView
+        <XlsxWysiwygOverlay
           key={docId}
-          bytes={layoutBytes}
-          dirty={dirty}
-          activeSheet={sheet?.name}
+          model={model}
+          onChange={history.push}
           onSelectSheet={(name) => onSelectSheet(model.sheets.findIndex((item) => item.name === name))}
           onSwitchToEdit={switchToEdit}
         />
