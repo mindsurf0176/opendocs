@@ -466,10 +466,13 @@ export async function convertDocumentToTarget(
   // --- RICH DOC (DOCX / HWPX / HWP) ---
   if (doc.payload.kind === 'rich') {
     const data = doc.payload.data;
+    const canPreserveOriginal =
+      (target === 'hwpx' && data.originalFormat === 'hwpx') ||
+      (target === 'docx' && data.originalFormat === 'docx');
     const hfOpts = {
       headerText: data.headerText,
       footerText: data.footerText,
-      originalBytes: target === data.originalFormat ? data.originalBytes : undefined,
+      originalBytes: canPreserveOriginal ? data.originalBytes : undefined,
     };
     if (target === 'docx') {
       return { bytes: await serializeDocx(data.html, hfOpts), extension: meta.extension, mimeType: meta.mimeType, target };

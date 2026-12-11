@@ -2,11 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { Printer, X, Loader2 } from 'lucide-react';
 import type { OpenDocument } from '../types/document';
 import {
-  buildPrintableHtmlAsync,
+  buildMacHtmlPrintPreview,
+  buildPrintPreview,
+  canPrintOriginal,
   getDefaultPrintSettings,
+  paginateMacPrintHtml,
   printHtmlViaIframe,
+  type PrintPreview,
   type PrintSettings,
 } from '../platform/printExport';
+import { createOriginalOfficePrintPdf } from '../platform/printPdf';
+import { PrintPageRangeError, validatePrintPageRange } from '../platform/printPageRange';
+import { isTauriRuntime, saveBytesToDisk } from '../platform/fileSystem';
 
 interface PrintModalProps {
   open: boolean;
@@ -16,13 +23,33 @@ interface PrintModalProps {
 
 export function PrintModal({ open, doc, onClose }: PrintModalProps) {
   const [settings, setSettings] = useState<PrintSettings>(() => getDefaultPrintSettings(doc));
-  const [previewHtml, setPreviewHtml] = useState<string>('');
-  const [loading, setLoading] = useState(false);
+  const [previewHtml, setPreviewHtml] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [frameReady, setFrameReady] = useState(false);
+  const [originalFallback, setOriginalFallback] = useState(false);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [preview, setPreview] = useState<PrintPreview>();
+  const [pageCount, setPageCount] = useState<number>();
+  const [rangeInput, setRangeInput] = useState('');
+  const [rangeError, setRangeError] = useState('');
+  const [confirmedFallback, setConfirmedFallback] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState('');
+  const isMacApp = isTauriRuntime() && /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
+  const nativePagination = useRef<{ html: string; bytes: Uint8Array } | undefined>(undefined);
+  const hasOriginalOffice = canPrintOriginal(doc);
+  const useOriginalOffice = hasOriginalOffice && settings.officeSource === 'original';
+  const showOriginalOffice = useOriginalOffice && !originalFallback;
 
   useEffect(() => {
+    if (!open) return;
     setSettings(getDefaultPrintSettings(doc));
-  }, [doc.id]);
+    setRangeInput('');
+    setRangeError('');
+    setPageCount(undefined);
+    nativePagination.current = undefined;
+  }, [open, doc.id, doc.dirty]);
 
   useEffect(() => {
     if (!open) return;
@@ -35,23 +62,121 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
 
   useEffect(() => {
     if (!open) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
-    void buildPrintableHtmlAsync(doc, settings)
-      .then((html) => {
-        if (!cancelled) setPreviewHtml(html);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
+    setFrameReady(false);
+    setPreviewHtml('');
+    setOriginalFallback(false);
+    setConfirmedFallback(false);
+    setPreviewFailed(false);
+    setPreview(undefined);
+    setRangeError('');
+    setExportMessage('');
+    const prepare = async () => {
+      const built = await buildPrintPreview(doc, settings, controller.signal);
+      controller.signal.throwIfAborted();
+      if (built.pageCount !== undefined) return built;
+      if (!isMacApp) {
+        if (settings.pageRange) throw new PrintPageRangeError(undefined, '이 문서의 페이지 범위는 시스템 인쇄 창에서 지정하세요.');
+        return built;
+      }
+      const bytes = nativePagination.current?.html === built.html ? nativePagination.current.bytes
+        : await paginateMacPrintHtml(built.html, settings, controller.signal);
+      controller.signal.throwIfAborted();
+      nativePagination.current = { html: built.html, bytes };
+      const paginated = await buildMacHtmlPrintPreview(doc.name, bytes, settings.pageRange, controller.signal);
+      return { ...paginated, originalOfficeFallback: built.originalOfficeFallback };
     };
-  }, [open, doc, settings]);
+    const timer = window.setTimeout(() => {
+      void prepare()
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          setOriginalFallback(Boolean(result.originalOfficeFallback));
+          setPageCount(result.pageCount);
+          setPreview(result);
+          setPreviewHtml(result.html);
+        })
+        .catch((error) => {
+          if (controller.signal.aborted) return;
+          if (error instanceof PrintPageRangeError) {
+            setPageCount(error.pageCount);
+            setRangeError(error.message);
+          } else {
+            setPageCount(undefined);
+            setPreviewFailed(true);
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    }, isMacApp || settings.pageRange ? 180 : 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [open, doc, settings, isMacApp]);
 
   if (!open) return null;
 
-  const handlePrintNow = () => {
+  const officePages = preview?.officePages;
+  const pdfBytes = preview?.pdfBytes;
+  const canSavePdf = Boolean(pdfBytes || officePages?.length);
+  const disabled = loading || !frameReady || !previewHtml || exporting ||
+    (originalFallback && !confirmedFallback) || rangeInput.trim() !== (settings.pageRange ?? '');
+
+  const applyRange = (input: string) => {
+    setRangeInput(input);
+    const value = input.trim();
+    try {
+      if (value) validatePrintPageRange(value);
+      setRangeError('');
+      setSettings((current) => (current.pageRange ?? '') === value ? current : { ...current, pageRange: value || undefined });
+    } catch (error) {
+      if (error instanceof PrintPageRangeError) setRangeError(error.message);
+    }
+  };
+
+  const useCurrentPage = () => {
+    const frameDocument = previewIframeRef.current?.contentDocument;
+    if (!frameDocument) return;
+    const middle = (frameDocument.defaultView?.innerHeight ?? 0) / 2;
+    const page = Array.from(frameDocument.querySelectorAll<HTMLElement>('[data-page-number]')).reduce<HTMLElement | undefined>((closest, candidate) => {
+      const distance = (el: HTMLElement) => {
+        const { top, bottom } = el.getBoundingClientRect();
+        return Math.max(0, top - middle, middle - bottom);
+      };
+      return !closest || distance(candidate) < distance(closest) ? candidate : closest;
+    }, undefined);
+    if (page?.dataset.pageNumber) applyRange(page.dataset.pageNumber);
+  };
+
+  const savePdf = async () => {
+    if (disabled || !canSavePdf) return;
+    setExporting(true);
+    setExportMessage('');
+    try {
+      const bytes = pdfBytes ?? await createOriginalOfficePrintPdf(officePages!);
+      const stem = doc.name.replace(/\.[^./]+$/, '');
+      const { nativePath } = await saveBytesToDisk(`${stem}${doc.format === 'pdf' ? '-print' : ''}.pdf`, bytes, {
+        forceSaveAs: true,
+        mimeType: 'application/pdf',
+      });
+      if (isMacApp && nativePath) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          await invoke('open_print_pdf', { path: nativePath });
+          setExportMessage('PDF를 저장했습니다. 미리보기 앱에서 인쇄할 수 있습니다.');
+        } catch {
+          setExportMessage('PDF를 저장했지만 미리보기 앱을 열지 못했습니다. 저장한 PDF를 직접 열어 주세요.');
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) setExportMessage('PDF를 저장하지 못했습니다.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handlePrintNow = async () => {
+    if (disabled) return;
+    if (isMacApp) return savePdf();
     if (previewIframeRef.current?.contentWindow) {
       previewIframeRef.current.contentWindow.focus();
       previewIframeRef.current.contentWindow.print();
@@ -99,19 +224,87 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
                 <span>인쇄 미리보기 준비 중…</span>
               </div>
             )}
-            <div className="w-full max-w-[780px] h-full min-h-[420px] rounded-md border border-[var(--border)] bg-white shadow-md overflow-hidden">
-              <iframe
-                ref={previewIframeRef}
-                title="인쇄 미리보기"
-                srcDoc={previewHtml}
-                className="w-full h-full border-0 bg-white"
-              />
+            {previewFailed && (
+              <p role="alert" className="absolute inset-0 z-10 grid place-items-center px-4 text-center text-xs text-[var(--text-secondary)]">
+                인쇄 미리보기를 준비할 수 없습니다.
+              </p>
+            )}
+            <div className="w-full max-w-[780px] h-full min-h-0 rounded-md border border-[var(--border)] bg-white shadow-md overflow-hidden">
+              {previewHtml && (
+                <iframe
+                  ref={previewIframeRef}
+                  title="인쇄 미리보기"
+                  srcDoc={previewHtml}
+                  onLoad={() => setFrameReady(true)}
+                  className="w-full h-full border-0 bg-white"
+                />
+              )}
             </div>
           </div>
 
           {/* Settings Panel */}
-          <aside className="w-full md:w-[272px] border-t md:border-t-0 md:border-l border-[var(--border)] bg-[var(--surface)] p-4 flex flex-col justify-between gap-4 overflow-y-auto shrink-0">
-            <div className="space-y-4 text-xs">
+          <aside className="w-full max-h-[48%] md:max-h-none md:w-[272px] border-t md:border-t-0 md:border-l border-[var(--border)] bg-[var(--surface)] flex flex-col overflow-hidden shrink-0">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs">
+              {hasOriginalOffice && (
+                <div className="space-y-2">
+                  <label className="block font-semibold text-[var(--text-secondary)]" htmlFor="office-print-source">
+                    인쇄 기준
+                  </label>
+                  <select
+                    id="office-print-source"
+                    value={settings.officeSource ?? 'editor'}
+                    onChange={(e) => setSettings((s) => ({ ...s, officeSource: e.target.value === 'original' ? 'original' : 'editor' }))}
+                    className="w-full h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
+                  >
+                    <option value="original">원본 양식</option>
+                    <option value="editor">편집 내용</option>
+                  </select>
+                  {originalFallback ? (
+                    <>
+                      <p role="status" className="text-[var(--text-secondary)]">원본 양식을 준비하지 못해 편집 내용으로 표시합니다.</p>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={confirmedFallback} onChange={(e) => setConfirmedFallback(e.target.checked)} />
+                        편집 내용을 인쇄합니다
+                      </label>
+                    </>
+                  ) : showOriginalOffice && (
+                    <>
+                      <p className="text-[var(--text-secondary)]">
+                        {doc.dirty
+                          ? '마지막 저장본을 인쇄합니다. 저장하지 않은 편집은 포함되지 않습니다.'
+                          : doc.format === 'pptx'
+                            ? '원본 슬라이드 크기로 한 장씩 인쇄합니다.'
+                            : doc.payload.kind === 'spreadsheet'
+                              ? '파일에 저장된 인쇄 영역과 용지 설정을 사용합니다.'
+                              : '문서의 용지 크기·여백·쪽 나눔을 그대로 사용합니다.'}
+                      </p>
+                      {doc.format === 'pptx' && (
+                        <p className="text-[var(--text-secondary)]">발표자 노트를 인쇄하려면 편집 내용을 선택하세요.</p>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+              {(pageCount !== undefined || isMacApp || rangeInput) && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="print-page-range" className="font-semibold text-[var(--text-secondary)]">인쇄 범위</label>
+                    {pageCount !== undefined && <span className="text-[var(--text-secondary)]">총 {pageCount}쪽</span>}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <input id="print-page-range" type="text" maxLength={256} value={rangeInput}
+                      aria-invalid={Boolean(rangeError)} aria-describedby="print-range-hint"
+                      placeholder="예: 2–5, 8" onChange={(e) => applyRange(e.target.value)}
+                      className="w-full min-w-0 h-8 px-2 rounded-md border border-[var(--border)] bg-[var(--surface)]" />
+                    <button type="button" disabled={!frameReady || !preview?.pageIndices?.length} onClick={useCurrentPage}
+                      className="toolbar-btn shrink-0 h-8 px-2 whitespace-nowrap disabled:opacity-50">현재 페이지</button>
+                  </div>
+                  <p id="print-range-hint" role={rangeError ? 'alert' : undefined} className="text-[var(--text-secondary)]">
+                    {rangeError || '비워 두면 전체 페이지를 인쇄합니다.'}
+                  </p>
+                </div>
+              )}
+              {!showOriginalOffice && <>
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
                   용지 크기
@@ -239,6 +432,7 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
                   <span>페이지 번호 표시</span>
                 </label>
               </div>
+              </>}
 
               {doc.payload.kind === 'spreadsheet' && (
                 <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
@@ -247,7 +441,7 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
                     {(
                       [
                         ['active', '현재 시트'],
-                        ['all', '전체 시트'],
+                        ['all', showOriginalOffice ? '보이는 시트 전체' : '전체 시트'],
                       ] as const
                     ).map(([val, label]) => (
                       <button
@@ -264,21 +458,21 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
                       </button>
                     ))}
                   </div>
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={settings.showGridlines}
-                      onChange={(e) =>
-                        setSettings((s) => ({ ...s, showGridlines: e.target.checked }))
-                      }
-                      className="rounded accent-[var(--accent)]"
-                    />
-                    <span>셀 눈금선 인쇄</span>
-                  </label>
+                  {!showOriginalOffice && (
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={settings.showGridlines}
+                        onChange={(e) => setSettings((s) => ({ ...s, showGridlines: e.target.checked }))}
+                        className="rounded accent-[var(--accent)]"
+                      />
+                      <span>셀 눈금선 인쇄</span>
+                    </label>
+                  )}
                 </div>
               )}
 
-              {doc.payload.kind === 'presentation' && (
+              {doc.payload.kind === 'presentation' && !showOriginalOffice && (
                 <div className="space-y-2 pt-2 border-t border-[var(--border)]">
                   <div className="font-semibold text-[var(--text-secondary)]">슬라이드 옵션</div>
                   <label className="flex items-center gap-2 cursor-pointer">
@@ -296,7 +490,15 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
               )}
             </div>
 
-            <div className="flex items-center gap-2 pt-3 border-t border-[var(--border)] shrink-0">
+            <div className="shrink-0 space-y-2 p-3 border-t border-[var(--border)]">
+              {exportMessage && <p role="status" className="text-xs text-[var(--text-secondary)]">{exportMessage}</p>}
+              {!isMacApp && canSavePdf && (
+                <button type="button" data-testid="print-save-pdf-btn" disabled={disabled} onClick={savePdf}
+                  className="toolbar-btn w-full justify-center h-8 disabled:opacity-50">
+                  {exporting ? 'PDF 준비 중…' : 'PDF 저장'}
+                </button>
+              )}
+              <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={onClose}
@@ -307,13 +509,14 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
               <button
                 type="button"
                 data-testid="print-confirm-btn"
-                disabled={loading}
+                disabled={disabled || (isMacApp && !canSavePdf)}
                 onClick={handlePrintNow}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-md text-xs font-medium bg-[var(--accent)] text-white hover:opacity-92 disabled:opacity-50 whitespace-nowrap"
               >
                 <Printer className="w-3.5 h-3.5 shrink-0" />
-                <span>인쇄 / PDF 저장</span>
+                <span>{exporting ? 'PDF 준비 중…' : isMacApp ? 'PDF 저장 후 열기' : canSavePdf ? '인쇄' : '인쇄 / PDF 저장'}</span>
               </button>
+              </div>
             </div>
           </aside>
         </div>

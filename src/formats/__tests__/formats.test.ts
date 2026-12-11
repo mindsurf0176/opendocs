@@ -203,6 +203,12 @@ describe('OpenDocs Format Engines', () => {
     expect(zip.file('Contents/section0.xml')).toBeTruthy();
     expect(zip.file('BinData/image1.png')).toBeTruthy();
 
+    const headerXml = await zip.file('Contents/header.xml')!.async('string');
+    const secXml = await zip.file('Contents/section0.xml')!.async('string');
+    expect(headerXml).toMatch(/<hh:borderFill id="1"[^>]*>\s*<hh:leftBorder/);
+    expect(headerXml).toMatch(/<hh:borderFill id="2"[^>]*>\s*<hh:leftBorder/);
+    expect(secXml).toContain('<hp:secPr');
+
     const parsed = await parseHwpx(bytes);
     expect(parsed.html).toContain('공문서 제목');
     expect(parsed.html).toContain('colspan="2"');
@@ -222,6 +228,8 @@ describe('OpenDocs Format Engines', () => {
     expect(parsed.html).toContain('colspan="2"');
     expect(parsed.html).toContain('병합 제목');
     expect(parsed.html).toContain('값100');
+    expect(parsed.originalBytes).toBeDefined();
+    expect(parsed.originalBytes!.byteLength).toBe(hwpBytes.byteLength);
 
     const doc = await openDocumentFromBytes('legacy.hwp', hwpBytes);
     const saved = await serializeDocumentToBytes(doc);
@@ -780,7 +788,7 @@ describe('OpenDocs Format Engines', () => {
     });
     expect(singleSheetHtml).toContain('size: Letter landscape;');
     expect(singleSheetHtml).toContain('margin: 10mm;');
-    expect(singleSheetHtml).toContain('transform: scale(0.9);');
+    expect(singleSheetHtml).toContain('zoom: 0.9;');
     expect(singleSheetHtml).toContain('colspan="2"');
     expect(singleSheetHtml).toContain('class="grid-off"');
     expect(singleSheetHtml).not.toContain('팀원 목록');

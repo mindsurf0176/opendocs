@@ -34,6 +34,8 @@ import { extractPdfPagesTextBrowser } from './platform/pdfBrowser';
 import {
   isTauriRuntime,
   pickLocalFiles,
+  selectNativeFile,
+  type LocalFileSelection,
   readDroppedFiles,
   readNativeFilePath,
   saveBytesToDisk,
@@ -89,6 +91,10 @@ export function App() {
   const [draggingOver, setDraggingOver] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState<string>();
+  const choosingFiles = useRef(false);
+  const openQueue = useRef(Promise.resolve());
   const [findOpen, setFindOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -169,67 +175,58 @@ export function App() {
     [refreshRecents],
   );
 
-  // Listen for OS file double-click / Open-With events in Tauri native runtime
-  useEffect(() => {
-    let disposed = false;
-    let unlisten: (() => void) | null = null;
-
-    void subscribeNativeOpenFiles(async (paths) => {
-      if (disposed || paths.length === 0) return;
-      try {
-        setBusy(true);
-        const parsed: OpenDocument[] = [];
-        const rawBytes: Uint8Array[] = [];
-        for (const p of paths) {
-          const loaded = await readNativeFilePath(p);
-          parsed.push(
-            await openDocumentFromBytes(loaded.name, loaded.bytes, {
-              nativePath: loaded.nativePath,
-            }),
-          );
-          rawBytes.push(loaded.bytes);
-        }
-        await addOpenedDocs(parsed, rawBytes);
-        notify('ok', `${parsed.length}개 로컬 문서를 열었습니다.`);
-      } catch (err) {
-        notify('error', (err as Error).message || '외부 파일을 열지 못했습니다.');
-      } finally {
-        setBusy(false);
-      }
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [addOpenedDocs, notify]);
-
-  const handleOpenFiles = useCallback(async () => {
-    try {
-      const files = await pickLocalFiles();
-      if (files.length === 0) return;
-      setBusy(true);
+  const openSelected = useCallback((files: LocalFileSelection[]) => {
+    if (!files.length) return Promise.resolve();
+    const task = openQueue.current.then(async () => {
+      setOpening(true);
+      setOpenError(undefined);
       const parsed: OpenDocument[] = [];
       const rawBytes: Uint8Array[] = [];
-      for (const f of files) {
-        const doc = await openDocumentFromBytes(f.name, f.bytes, {
-          nativeHandle: f.handle,
-          nativePath: f.nativePath,
-        });
-        parsed.push(doc);
-        rawBytes.push(f.bytes);
-      }
-      await addOpenedDocs(parsed, rawBytes);
-      notify('ok', `${parsed.length}개 문서를 열었습니다.`);
-    } catch (err) {
-      notify('error', (err as Error).message || '문서를 여는 중 오류가 발생했습니다.');
-    } finally {
-      setBusy(false);
-    }
+      const unreadable: string[] = [];
+      const unsupported: string[] = [];
+      try {
+        for (const file of files) {
+          let loaded;
+          try { loaded = await file.read(); }
+          catch { unreadable.push(file.name); continue; }
+          try {
+            const doc = await openDocumentFromBytes(loaded.name, loaded.bytes, {
+              nativeHandle: loaded.handle, nativePath: loaded.nativePath,
+            });
+            parsed.push(doc);
+            rawBytes.push(loaded.bytes);
+          } catch { unsupported.push(loaded.name); }
+        }
+        await addOpenedDocs(parsed, rawBytes);
+        const errors: string[] = [];
+        if (unreadable.length) errors.push(`‘${unreadable[0]}’${unreadable.length > 1 ? ` 외 ${unreadable.length - 1}개` : ''}를 읽지 못했습니다. 기기에 다운로드한 뒤 다시 열어 보세요.`);
+        if (unsupported.length) errors.push(`‘${unsupported[0]}’${unsupported.length > 1 ? ` 외 ${unsupported.length - 1}개` : ''}의 형식이나 파일 상태를 확인해 주세요.`);
+        if (errors.length) setOpenError(errors.join(' '));
+        else notify('ok', `${parsed.length}개 문서를 열었습니다.`);
+      } finally { setOpening(false); }
+    });
+    openQueue.current = task.catch(() => { setOpenError('문서를 여는 중 문제가 발생했습니다. 파일을 다시 선택해 주세요.'); });
+    return openQueue.current;
   }, [addOpenedDocs, notify]);
+
+  // Listen once for both a cold-start file and files sent by the OS while running.
+  useEffect(() => {
+    const controller = new AbortController();
+    let unlisten: (() => void) | undefined;
+    void subscribeNativeOpenFiles((paths) => { void openSelected(paths.map(selectNativeFile)); }, controller.signal)
+      .then((fn) => { if (controller.signal.aborted) fn(); else unlisten = fn; }).catch(() => {});
+    return () => { controller.abort(); unlisten?.(); };
+  }, [openSelected]);
+
+  const handleOpenFiles = useCallback(async () => {
+    if (busy || opening || choosingFiles.current) return;
+    choosingFiles.current = true;
+    setOpening(true);
+    setOpenError(undefined);
+    try { await openSelected(await pickLocalFiles()); }
+    catch { setOpenError('파일 선택기를 열지 못했습니다. 다시 시도해 주세요.'); }
+    finally { choosingFiles.current = false; setOpening(false); }
+  }, [busy, opening, openSelected]);
 
   const handleCreateSample = useCallback(
     async (kind: SampleTemplateKey) => {
@@ -285,13 +282,27 @@ export function App() {
       setDocs((prev) =>
         prev.map((d) =>
           d.id === activeId
-            ? { ...d, payload: nextPayload, dirty: true, updatedAt: Date.now() }
+            ? {
+                ...d, dirty: true, updatedAt: Date.now(),
+                payload: d.payload.kind === 'pdf' && nextPayload.kind === 'pdf'
+                  ? { kind: 'pdf', data: { ...nextPayload.data, savedPrintBytes: d.payload.data.savedPrintBytes } }
+                  : nextPayload,
+              }
             : d,
         ),
       );
     },
     [activeId],
   );
+
+  const selectSpreadsheetSheet = useCallback((index: number) => {
+    setDocs((prev) => prev.map((doc) => {
+      if (doc.id !== activeId || doc.payload.kind !== 'spreadsheet') return doc;
+      const { data } = doc.payload;
+      if (!data.sheets[index] || data.activeSheetIndex === index) return doc;
+      return { ...doc, payload: { kind: 'spreadsheet', data: { ...data, activeSheetIndex: index } } };
+    }));
+  }, [activeId]);
 
   const handleSave = useCallback(
     async (options?: { forceSaveAs?: boolean; targetFormat?: DocumentFormat }) => {
@@ -304,9 +315,18 @@ export function App() {
             ? inspectXlsxSaveStrategy(activeDoc.payload.data)
             : null;
         const targetFmt = options?.targetFormat ?? activeDoc.format;
+        const payload = activeDoc.payload;
+        const unchangedOriginal = !activeDoc.dirty && targetFmt === activeDoc.format
+          ? targetFmt === 'pptx' && payload.kind === 'presentation'
+            ? payload.data.originalBytes
+            : targetFmt === 'docx' && payload.kind === 'rich' && payload.data.originalFormat === 'docx'
+              ? payload.data.originalBytes
+              : undefined
+          : undefined;
         const hasNativeTarget = Boolean(activeDoc.nativePath || activeDoc.nativeHandle);
         const protectOriginalDoc = Boolean(
           !options?.forceSaveAs &&
+            !unchangedOriginal &&
             hasNativeTarget &&
             targetFmt === activeDoc.format &&
             (Boolean(xlsxStrategy?.lossy) ||
@@ -316,10 +336,9 @@ export function App() {
                   activeDoc.format === 'pptx'))),
         );
 
-        const { bytes, actualFormat } = await serializeDocumentToBytes(
-          activeDoc,
-          options?.targetFormat,
-        );
+        const { bytes, actualFormat } = unchangedOriginal
+          ? { bytes: unchangedOriginal, actualFormat: targetFmt }
+          : await serializeDocumentToBytes(activeDoc, options?.targetFormat);
         const meta = getFormatMeta(actualFormat);
         const baseTargetName =
           actualFormat !== activeDoc.format
@@ -364,18 +383,41 @@ export function App() {
           setDocs((prev) =>
             prev.map((d) => {
               if (d.id !== activeDoc.id) return d;
-              const nextPayload: DocumentPayload =
-                d.payload.kind === 'spreadsheet' && actualFormat === 'xlsx'
-                  ? {
-                      kind: 'spreadsheet',
-                      data: {
-                        ...d.payload.data,
-                        originalBytes: new Uint8Array(bytes),
-                        originalBaseline: createWorkbookBaseline(d.payload.data.sheets),
-                        preservedFeatures: nextPreserved ?? [],
-                      },
-                    }
-                  : d.payload;
+              let nextPayload: DocumentPayload = d.payload;
+              if (d.payload.kind === 'spreadsheet' && actualFormat === 'xlsx') {
+                nextPayload = {
+                  kind: 'spreadsheet',
+                  data: {
+                    ...d.payload.data,
+                    originalBytes: new Uint8Array(bytes),
+                    originalBaseline: createWorkbookBaseline(d.payload.data.sheets),
+                    preservedFeatures: nextPreserved ?? [],
+                  },
+                };
+              } else if (d.payload.kind === 'rich' && actualFormat === 'hwpx') {
+                nextPayload = {
+                  kind: 'rich',
+                  data: {
+                    ...d.payload.data,
+                    originalFormat: 'hwpx',
+                    originalBytes: new Uint8Array(bytes),
+                    warnings:
+                      d.payload.data.originalFormat === 'hwp' ? [] : d.payload.data.warnings,
+                  },
+                };
+              } else if (d.payload.kind === 'rich' && actualFormat === 'docx') {
+                nextPayload = {
+                  kind: 'rich',
+                  data: { ...d.payload.data, originalBytes: bytes },
+                };
+              } else if (d.payload.kind === 'presentation' && actualFormat === 'pptx') {
+                nextPayload = {
+                  kind: 'presentation',
+                  data: { ...d.payload.data, originalBytes: bytes },
+                };
+              } else if (d.payload.kind === 'pdf' && actualFormat === 'pdf') {
+                nextPayload = { kind: 'pdf', data: { ...d.payload.data, savedPrintBytes: bytes } };
+              }
               return {
                 ...d,
                 name: savedName,
@@ -385,7 +427,9 @@ export function App() {
                 fileSize: bytes.byteLength,
                 nativeHandle: handle ?? d.nativeHandle,
                 nativePath: nativePath ?? d.nativePath,
-                protectOriginalOverwrite: protectOriginalDoc ? false : d.protectOriginalOverwrite,
+                protectOriginalOverwrite: unchangedOriginal && (d.payload.kind === 'rich' || d.payload.kind === 'presentation')
+                  ? Boolean((handle || nativePath || d.nativeHandle || d.nativePath) && d.payload.data.preservedFeatures?.length)
+                  : protectOriginalDoc ? false : d.protectOriginalOverwrite,
               };
             }),
           );
@@ -632,7 +676,8 @@ export function App() {
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
-            className="toolbar-icon-btn"
+            className="toolbar-icon-btn max-sm:w-11 max-sm:h-11"
+            aria-expanded={sidebarOpen}
             aria-label="문서 목록 열기"
             title="문서 목록"
           >
@@ -642,11 +687,12 @@ export function App() {
           <button
             type="button"
             onClick={() => setActiveId(null)}
-            className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-[var(--surface-muted)] transition-colors shrink-0"
+            className="inline-flex max-sm:min-h-11 max-sm:min-w-11 justify-center items-center gap-1.5 px-2 py-1 rounded-md hover:bg-[var(--surface-muted)] transition-colors shrink-0"
+            aria-label="홈 화면"
             title="홈 화면"
           >
             <FileStack className="w-4 h-4 text-[var(--accent)]" />
-            <span className="text-sm font-semibold tracking-tight hidden sm:inline">
+            <span className={`text-sm font-semibold tracking-tight ${activeDoc ? 'hidden sm:inline' : ''}`}>
               OpenDocs
             </span>
           </button>
@@ -713,16 +759,13 @@ export function App() {
 
         {/* Right Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={handleOpenFiles}
-            disabled={busy}
-            className="toolbar-btn"
-            title="로컬 파일 열기 (Cmd/Ctrl+O)"
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">열기</span>
-          </button>
+          <div className={activeDoc ? '' : 'hidden sm:block'}>
+            <button type="button" onClick={handleOpenFiles} disabled={busy || opening}
+              className="toolbar-btn max-sm:min-h-11" aria-label="로컬 파일 열기" title="로컬 파일 열기 (Cmd/Ctrl+O)">
+              <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">열기</span>
+            </button>
+          </div>
 
           {activeDoc && (
             <>
@@ -735,22 +778,20 @@ export function App() {
                 type="button"
                 data-testid="agent-drawer-toggle"
                 onClick={() => setAgentOpen((v) => !v)}
-                className={`toolbar-btn ${agentOpen ? 'active' : ''}`}
+                className={`toolbar-btn mobile-desktop-action ${agentOpen ? 'active' : ''}`}
                 title="AI 에이전트 IR / JSON 패치 / MCP"
               >
                 <Bot className="w-3.5 h-3.5" />
                 <span className="hidden md:inline">에이전트</span>
               </button>
-              <ConvertMenu
-                doc={activeDoc}
-                disabled={busy}
-                onSelect={(t) => void handleConvert(t)}
-              />
+              <div className="hidden sm:block">
+                <ConvertMenu doc={activeDoc} disabled={busy} onSelect={(t) => void handleConvert(t)} />
+              </div>
               <button
                 type="button"
                 data-testid="print-modal-btn"
                 onClick={() => setPrintOpen(true)}
-                className="toolbar-icon-btn hidden sm:inline-flex"
+                className="toolbar-icon-btn mobile-desktop-action"
                 title="인쇄 미리보기 및 설정 (Cmd/Ctrl+P)"
                 aria-label="인쇄 또는 PDF 저장"
               >
@@ -760,7 +801,7 @@ export function App() {
                 type="button"
                 onClick={() => void handleSave()}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 h-7 sm:h-7 px-2.5 rounded-md text-xs font-medium bg-[var(--accent)] text-white hover:opacity-92 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 h-11 sm:h-7 px-2.5 rounded-md text-xs font-medium bg-[var(--accent)] text-white hover:opacity-92 disabled:opacity-50"
                 title="저장 (Cmd/Ctrl+S)"
               >
                 <Save className="w-3.5 h-3.5" />
@@ -770,7 +811,7 @@ export function App() {
                 type="button"
                 onClick={() => void handleSave({ forceSaveAs: true })}
                 disabled={busy}
-                className="toolbar-icon-btn hidden sm:inline-flex"
+                className="toolbar-icon-btn mobile-desktop-action"
                 title="다른 이름으로 저장 (Cmd/Ctrl+Shift+S)"
                 aria-label="다른 이름으로 저장"
               >
@@ -782,7 +823,7 @@ export function App() {
           <button
             type="button"
             onClick={() => setDark((d) => !d)}
-            className="toolbar-icon-btn"
+            className="toolbar-icon-btn disabled:opacity-50"
             title={dark ? '라이트 모드' : '다크 모드'}
             aria-label={dark ? '라이트 모드' : '다크 모드'}
           >
@@ -800,7 +841,7 @@ export function App() {
               className="fixed inset-0 z-30 bg-black/25 lg:hidden"
               onClick={() => setSidebarOpen(false)}
             />
-            <aside className="fixed lg:static inset-y-0 left-0 z-40 w-72 border-r border-[var(--border)] bg-[var(--surface)] flex flex-col shrink-0 shadow-lg lg:shadow-none">
+            <aside className="fixed lg:static inset-y-0 left-0 z-40 w-72 max-w-[calc(100%-2rem)] safe-top safe-bottom border-r border-[var(--border)] bg-[var(--surface)] flex flex-col shrink-0 shadow-lg lg:shadow-none">
               <div className="h-12 px-3 border-b border-[var(--border)] flex items-center justify-between lg:hidden">
                 <span className="text-sm font-semibold">워크스페이스</span>
                 <button
@@ -834,6 +875,17 @@ export function App() {
                   <span>열기</span>
                 </button>
               </div>
+              {activeDoc && (
+                <div className="sm:hidden flex items-center gap-2 p-2.5 border-b border-[var(--border)]">
+                  <ConvertMenu doc={activeDoc} disabled={busy || opening} onSelect={(target) => {
+                    setSidebarOpen(false);
+                    void handleConvert(target);
+                  }} />
+                  <button type="button" className="toolbar-btn" onClick={() => { setSidebarOpen(false); setAgentOpen(true); }}>
+                    <Bot className="w-4 h-4" aria-hidden="true" /> 에이전트
+                  </button>
+                </div>
+              )}
 
               <div className="flex-1 overflow-y-auto p-2.5 space-y-5">
                 <div>
@@ -982,9 +1034,19 @@ export function App() {
               </div>
             </div>
           )}
+          {openError && activeDoc && (
+            <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950 text-rose-900 dark:text-rose-100 px-3 py-1">
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <p className="flex-1 min-w-0 break-words text-sm">{openError}</p>
+              <button type="button" className="size-11 shrink-0 grid place-items-center" aria-label="파일 열기 오류 닫기" onClick={() => setOpenError(undefined)}><X className="w-4 h-4" /></button>
+            </div>
+          )}
           {!activeDoc ? (
             <WelcomeView
               recentDocs={recentDocs}
+              picking={opening}
+              busy={busy}
+              openError={openError}
               onPickFiles={() => void handleOpenFiles()}
               onCreateSample={(kind) => void handleCreateSample(kind)}
               onOpenRecent={(rec) => void handleOpenRecent(rec)}
@@ -1014,8 +1076,11 @@ export function App() {
           ) : activeDoc.payload.kind === 'spreadsheet' ? (
             <SpreadsheetEditor
               docId={activeDoc.id}
+              format={activeDoc.format}
+              dirty={activeDoc.dirty}
               model={activeDoc.payload.data}
               onChange={(data) => updateActivePayload({ kind: 'spreadsheet', data })}
+              onSelectSheet={selectSpreadsheetSheet}
               onExportFormat={(target) => void handleSave({ targetFormat: target })}
               findOpen={findOpen}
               onFindOpenChange={setFindOpen}
@@ -1048,11 +1113,12 @@ export function App() {
         <nav
           data-testid="mobile-bottom-bar"
           aria-label="모바일 빠른 도구"
-          className="flex sm:hidden items-center justify-around border-t border-[var(--border)] bg-[var(--surface)] safe-bottom shrink-0"
+          className="flex sm:hidden items-center justify-around border-t border-[var(--border)] bg-[var(--surface)] safe-bottom safe-x shrink-0"
         >
           <button
             type="button"
             onClick={() => setFindOpen((v) => !v)}
+            aria-pressed={findOpen}
             className={`mobile-action-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] ${
               findOpen ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-secondary)]'
             }`}
@@ -1084,10 +1150,11 @@ export function App() {
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
             className="mobile-action-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] text-[var(--text-secondary)]"
-            title="열린 문서 목록"
+            title="문서 목록 및 추가 도구"
+            aria-expanded={sidebarOpen}
           >
             <Menu className="w-4 h-4" />
-            <span>목록</span>
+            <span>더 보기</span>
           </button>
         </nav>
       )}
@@ -1144,6 +1211,8 @@ export function App() {
             </p>
             <ul className="text-xs text-[var(--text-primary)] space-y-1 font-mono bg-[var(--surface-muted)] p-3 rounded-md border border-[var(--border)] max-h-56 overflow-y-auto">
               <li>React, TipTap, CodeMirror 6, marked — MIT</li>
+              <li>@rhwp/core — MIT (HWP/HWPX 원본 양식)</li>
+              <li>@silurus/ooxml — MIT (DOCX/XLSX/PPTX 원본 양식)</li>
               <li>docx, exceljs, pptxgenjs, pdf-lib, @pdf-lib/fontkit — MIT</li>
               <li>pdfjs-dist, cfb — Apache-2.0</li>
               <li>jszip — MIT (dual MIT / GPL-3.0)</li>

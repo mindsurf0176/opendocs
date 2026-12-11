@@ -41,6 +41,15 @@ importers:
       '@pdf-lib/fontkit':
         specifier: ^1.1.1
         version: 1.1.1
+      '@rhwp/core':
+        specifier: ^0.9.2
+        version: 0.9.2
+      '@silurus/ooxml':
+        specifier: 0.91.2
+        version: 0.91.2
+      '@silurus/ooxml-opendocument':
+        specifier: 0.91.2
+        version: 0.91.2(@silurus/ooxml@0.91.2)
       '@tauri-apps/api':
         specifier: ^2.12.5
         version: 2.12.5
@@ -714,6 +723,9 @@ packages:
   '@remirror/core-constants@3.0.0':
     resolution: {integrity: sha512-42aWfPrimMfDKDi4YegyS7x+/0tlzaqwPQCULLanv3DMIlu96KTJR0fM5isWX2UViOqlGnX6YFgqWepcX+XMNg==}
 
+  '@rhwp/core@0.9.2':
+    resolution: {integrity: sha512-MfhSvPyY/O2aR3Q3Dr65my65EapHRUbkn7kZIvA1UtiQmMyk9sE7AJHvWSW5BtfG35VVmeZKBYFYHTxPvZ8OZA==}
+
   '@rolldown/pluginutils@1.0.0-beta.27':
     resolution: {integrity: sha512-+d0F4MKMCbeVUJwG96uQ4SgAznZNSq93I3V+9NHA4OpvqG8mRCpGdKmK8l/dl02h2CCDHwW2FqilnTyDcAnqjA==}
 
@@ -859,6 +871,14 @@ packages:
     resolution: {integrity: sha512-ejNOwS5znjb+RDwxFUs5TEbegNKJKdjOIshIdfkrOwCFnbkANohWViT/7b3FNNimvaW13eevzrzFZrmBJ2IPIg==}
     cpu: [x64]
     os: [win32]
+
+  '@silurus/ooxml-opendocument@0.91.2':
+    resolution: {integrity: sha512-9uTSDNyJZlZjxhAQiGbFBscGlFzJTgvIc2WKKYvSh234Qp7eCSduKOAkRi3BB6Y3g5TK3qcSD1Wgc2ntOXT5/g==}
+    peerDependencies:
+      '@silurus/ooxml': 0.91.2
+
+  '@silurus/ooxml@0.91.2':
+    resolution: {integrity: sha512-S8CUhBWrWrEcfOOBbmL2SqUbfZkwqiZ8sH4fjgd+TLKp6lAOCFrr0R88lT6RTGf8duwOs7CkdPuTF+8TosrGig==}
 
   '@tailwindcss/node@4.3.5':
     resolution: {integrity: sha512-yT53FzV4ke0cr/BguDxhWMpm5MJu1O2muzk+tKw6lKHjODAsYArBbWwFbJiaksfzFv1tpkO9QHGzmfs1hJT66g==}
@@ -3359,6 +3379,8 @@ snapshots:
 
   '@remirror/core-constants@3.0.0': {}
 
+  '@rhwp/core@0.9.2': {}
+
   '@rolldown/pluginutils@1.0.0-beta.27': {}
 
   '@rollup/rollup-android-arm-eabi@4.70.0':
@@ -3438,6 +3460,12 @@ snapshots:
 
   '@rollup/rollup-win32-x64-msvc@4.70.0':
     optional: true
+
+  '@silurus/ooxml-opendocument@0.91.2(@silurus/ooxml@0.91.2)':
+    dependencies:
+      '@silurus/ooxml': 0.91.2
+
+  '@silurus/ooxml@0.91.2': {}
 
   '@tailwindcss/node@4.3.5':
     dependencies:

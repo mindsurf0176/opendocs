@@ -15,6 +15,9 @@ OpenDocs incorporates the following open-source libraries under permissive licen
 | `@codemirror/language-data` | 6.5.2 | MIT |
 | `@codemirror/view` | 6.44.2 | MIT |
 | `@pdf-lib/fontkit` | 1.1.1 | MIT |
+| `@rhwp/core` | 0.9.2 | MIT |
+| `@silurus/ooxml` | 0.91.2 | MIT |
+| `@silurus/ooxml-opendocument` | 0.91.2 | MIT |
 | `@tauri-apps/api` | 2.12.5 | Apache-2.0 OR MIT |
 | `@tauri-apps/plugin-dialog` | 2.8.4 | MIT OR Apache-2.0 |
 | `@tauri-apps/plugin-fs` | 2.7.1 | MIT OR Apache-2.0 |
@@ -49,3 +52,18 @@ OpenDocs incorporates the following open-source libraries under permissive licen
 
 ## Rust / Tauri Native Dependencies (`src-tauri/Cargo.toml`)
 - `tauri`, `tauri-plugin-dialog`, `tauri-plugin-fs`, `serde`, `serde_json` — MIT OR Apache-2.0
+- macOS printing: `block2`, `dispatch2`, `objc2`, `objc2-app-kit`, `objc2-foundation`, and `objc2-web-kit` — MIT OR Apache-2.0; `tempfile` — MIT OR Apache-2.0; `tokio` — MIT.
+
+## Noto Sans KR Print Text Font
+- The searchable PDF text layer uses a static, subsetted Noto Sans KR font, derived from the [upstream Noto CJK family](https://github.com/notofonts/noto-cjk), under the SIL Open Font License 1.1. The font is not used to repaint the visible document.
+- The license is available at `src/assets/fonts/NotoSansKR-OFL.txt` and in web and Tauri builds at `licenses/noto-sans-kr.txt`.
+
+## @rhwp/core WebAssembly Engine Notices
+- `@rhwp/core` (v0.9.2, MIT) compiles permissive open-source Rust crates (`wasm-bindgen`, `quick-xml`, `cfb`, `flate2`, `encoding_rs`, `usvg`, `svg2pdf`, `resvg`, `ttf-parser`, etc.) and embedded permissive decoders to WebAssembly. Full upstream crate/font notices are included in `@rhwp/core/notices/THIRD_PARTY_LICENSES.md`.
+- Print/image codec portions in `@rhwp/core` include software based in part on the work of the Independent JPEG Group (IJG) and Unicode Character Database data under Unicode License v3.
+- Trademark notice: "한글", "한컴", "HWP", and "HWPX" are registered trademarks of Hancom Inc. OpenDocs and `@rhwp/core` are independent open-source projects not affiliated with or endorsed by Hancom Inc.
+
+## @silurus/ooxml WebAssembly Engine Notices
+- The read-only DOCX, XLSX, and PPTX viewers use `@silurus/ooxml` (v0.91.2, MIT, copyright 2026 Yuki Yokotani).
+- ODS original-layout printing uses the matching `@silurus/ooxml-opendocument` WebAssembly reader (v0.91.2, MIT).
+- Web and Tauri builds include the upstream licenses and bundled notices at `licenses/silurus-ooxml.txt` and `licenses/silurus-ooxml-opendocument.txt`.

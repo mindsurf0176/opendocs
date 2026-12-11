@@ -198,11 +198,13 @@ export async function serializeDocumentToBytes(
   }
 
   if (doc.payload.kind === 'rich') {
+    const canPreserveOriginal =
+      (fmt === 'hwpx' && doc.payload.data.originalFormat === 'hwpx') ||
+      (fmt === 'docx' && doc.payload.data.originalFormat === 'docx');
     const hfOpts = {
       headerText: doc.payload.data.headerText,
       footerText: doc.payload.data.footerText,
-      originalBytes:
-        fmt === doc.payload.data.originalFormat ? doc.payload.data.originalBytes : undefined,
+      originalBytes: canPreserveOriginal ? doc.payload.data.originalBytes : undefined,
     };
     if (fmt === 'hwpx' || fmt === 'hwp') {
       return { bytes: await serializeHwpx(doc.payload.data.html, hfOpts), actualFormat: 'hwpx' };

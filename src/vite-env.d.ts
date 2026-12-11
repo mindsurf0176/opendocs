@@ -8,6 +8,11 @@ interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
 
+declare module '@rhwp/core/rhwp_bg.wasm?url' {
+  const src: string;
+  export default src;
+}
+
 declare module 'jsdom' {
   export class JSDOM {
     constructor(html?: string);

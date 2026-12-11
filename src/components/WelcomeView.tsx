@@ -8,6 +8,9 @@ import {
   Upload,
   Clock,
   Trash2,
+  ChevronDown,
+  CircleAlert,
+  LoaderCircle,
 } from 'lucide-react';
 import type { SampleTemplateKey } from '../formats';
 import type { StoredDocRecord } from '../platform/storage';
@@ -15,6 +18,9 @@ import { FormatBadge } from './FormatBadge';
 
 interface WelcomeViewProps {
   recentDocs: StoredDocRecord[];
+  picking: boolean;
+  busy: boolean;
+  openError?: string;
   onPickFiles: () => void;
   onCreateSample: (kind: SampleTemplateKey) => void;
   onOpenRecent: (rec: StoredDocRecord) => void;
@@ -111,14 +117,75 @@ function formatBytes(n: number): string {
 
 export function WelcomeView({
   recentDocs,
+  picking,
+  busy,
+  openError,
   onPickFiles,
   onCreateSample,
   onOpenRecent,
   onDeleteRecent,
 }: WelcomeViewProps) {
+  const unavailable = busy || picking;
   return (
     <div className="flex-1 min-h-0 overflow-auto bg-[var(--bg)]">
-      <div className="max-w-4xl mx-auto px-4 sm:px-8 py-8 sm:py-12">
+      <div className="sm:hidden safe-bottom" data-testid="mobile-document-home">
+        <div className="max-w-lg mx-auto px-4 pt-6 pb-5">
+          <h1 className="text-2xl font-semibold tracking-tight">문서</h1>
+          <p className="mt-1 text-sm leading-relaxed text-[var(--text-secondary)]">한글, Office, PDF를 기기에서 바로 엽니다.</p>
+          <button type="button" onClick={onPickFiles} disabled={unavailable}
+            className="mt-5 min-h-12 w-full rounded-lg bg-[var(--accent)] text-white flex items-center justify-center gap-2 text-sm font-semibold disabled:opacity-60">
+            {picking ? <LoaderCircle className="w-4 h-4 motion-safe:animate-spin" aria-hidden="true" /> : <FolderOpen className="w-4 h-4" aria-hidden="true" />}
+            {picking ? '파일을 여는 중…' : '파일 열기'}
+          </button>
+          {picking && <span className="sr-only" role="status">파일을 여는 중입니다.</span>}
+          {openError && (
+            <div className="mt-3 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950 px-3 py-2.5 flex gap-2 text-sm text-rose-900 dark:text-rose-100" role="alert">
+              <CircleAlert aria-hidden="true" className="w-4 h-4 mt-0.5 shrink-0" />
+              <p className="min-w-0 break-words">{openError}</p>
+            </div>
+          )}
+          <section aria-labelledby="mobile-recent-title" className="mt-7">
+            <h2 id="mobile-recent-title" className="text-sm font-semibold">최근 문서</h2>
+            {recentDocs.length ? (
+              <ul className="mt-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
+                {recentDocs.map((rec) => (
+                  <li key={rec.id} className="flex items-center min-w-0">
+                    <button type="button" disabled={unavailable} onClick={() => onOpenRecent(rec)}
+                      className="flex-1 min-w-0 min-h-12 flex items-center gap-2 pl-3 pr-1 text-left disabled:opacity-60">
+                      <FormatBadge format={rec.format} compact />
+                      <span className="truncate text-sm font-medium">{rec.name}</span>
+                    </button>
+                    <button type="button" disabled={unavailable} onClick={() => onDeleteRecent(rec.id)}
+                      aria-label={`${rec.name} 최근 기록 삭제`} className="size-11 shrink-0 grid place-items-center text-[var(--text-secondary)] disabled:opacity-60">
+                      <Trash2 aria-hidden="true" className="w-4 h-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-2 px-3 py-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--text-secondary)]">
+                파일을 열면 여기에 표시됩니다.
+              </p>
+            )}
+          </section>
+          <details className="mt-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] group">
+            <summary className="list-none min-h-12 flex items-center justify-between gap-2 px-3 cursor-pointer text-sm font-semibold [&::-webkit-details-marker]:hidden">
+              샘플 문서 열기
+              <ChevronDown aria-hidden="true" className="w-4 h-4 text-[var(--text-secondary)] group-open:rotate-180" />
+            </summary>
+            <div className="grid grid-cols-2 border-t border-[var(--border)] p-1.5 gap-1">
+              {CREATE_OPTIONS.map(({ kind, title, icon: Icon }) => (
+                <button key={kind} type="button" disabled={unavailable} onClick={() => onCreateSample(kind)}
+                  className="min-h-11 flex items-center gap-2 rounded-md px-2 text-left text-xs active:bg-[var(--surface-muted)] disabled:opacity-60">
+                  <Icon aria-hidden="true" className="w-4 h-4 shrink-0 text-[var(--text-secondary)]" />
+                  {title}
+                </button>
+              ))}
+            </div>
+          </details>
+        </div>
+      </div>
+      <div className="hidden sm:block max-w-4xl mx-auto px-8 py-12">
         {/* Header + Primary Open Action */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-[var(--border)]">
           <div>
@@ -133,17 +200,20 @@ export function WelcomeView({
           <button
             type="button"
             onClick={onPickFiles}
-            className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-md bg-[var(--accent)] text-white text-sm font-medium hover:opacity-92 transition-opacity shrink-0"
+            disabled={unavailable}
+            className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-md bg-[var(--accent)] text-white text-sm font-medium hover:opacity-92 transition-opacity shrink-0 disabled:opacity-60"
           >
             <FolderOpen className="w-4 h-4" />
             <span>파일 열기</span>
           </button>
         </div>
 
+        {openError && <p role="alert" className="mt-4 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950 p-3 text-sm text-rose-900 dark:text-rose-100 break-words">{openError}</p>}
         {/* Dropzone Hint */}
         <button
           type="button"
           onClick={onPickFiles}
+          disabled={unavailable}
           className="mt-6 w-full flex items-center justify-between gap-3 px-4 py-3.5 rounded-lg border border-dashed border-[var(--border)] bg-[var(--surface)] hover:border-[var(--accent)] transition-colors text-left"
         >
           <div className="flex items-center gap-3 min-w-0">

@@ -496,6 +496,7 @@ function setCachedFormulaValue(
 
 interface WorksheetDescriptor {
   name: string;
+  localSheetId: number;
   targetPath: string;
 }
 
@@ -519,7 +520,7 @@ async function resolveWorksheetList(
   }
 
   const sheets: WorksheetDescriptor[] = [];
-  for (const sheetEl of getLocalElements(wbDoc, 'sheet')) {
+  for (const [localSheetId, sheetEl] of getLocalElements(wbDoc, 'sheet').entries()) {
     const name = sheetEl.getAttribute('name') ?? '';
     const rId = getAttrLocal(sheetEl, 'id');
     if (!rId) continue;
@@ -530,10 +531,103 @@ async function resolveWorksheetList(
     const resolvedPath = resolveRelTarget('xl', rel.target);
     const entry = resolveZipFile(zip, resolvedPath);
     if (!entry) continue;
-    sheets.push({ name, targetPath: entry.path });
+    sheets.push({ name, localSheetId, targetPath: entry.path });
   }
 
   return sheets;
+}
+
+export interface XlsxPrintHeaderFooter {
+  differentFirst: boolean;
+  differentOddEven: boolean;
+  alignWithMargins: boolean;
+  scaleWithDoc: boolean;
+  oddHeader: string;
+  oddFooter: string;
+  evenHeader: string;
+  evenFooter: string;
+  firstHeader: string;
+  firstFooter: string;
+}
+
+export interface XlsxPrintSettings {
+  area: string;
+  titles: string;
+  setup: Record<string, string>;
+  margins: Record<string, string>;
+  options: Record<string, string>;
+  headerFooter?: XlsxPrintHeaderFooter;
+  fitToPage: boolean;
+  skip?: boolean;
+  rowBreaks: number[];
+  colBreaks: number[];
+}
+
+/** Read workbook metadata and the worksheet parts selected for printing. */
+export async function readXlsxPrintSettings(
+  bytes: Uint8Array,
+  names: readonly string[],
+  signal?: AbortSignal,
+) {
+  const zip = await JSZip.loadAsync(bytes);
+  const wanted = new Set(names);
+  const readPart = async (entry: JSZip.JSZipObject) => {
+    signal?.throwIfAborted();
+    const xml = await entry.async('string');
+    signal?.throwIfAborted();
+    const doc = parseXmlDoc(xml);
+    if (!doc) throw new Error('Invalid XLSX print settings part');
+    return doc;
+  };
+  const workbook = resolveZipFile(zip, 'xl/workbook.xml');
+  if (!workbook) throw new Error('Missing XLSX workbook');
+  const wbDoc = await readPart(workbook.file);
+  const sheets = await resolveWorksheetList(zip, wbDoc);
+  if (!sheets) throw new Error('Missing XLSX worksheet relationships');
+  const definitions = getLocalElements(wbDoc, 'definedName');
+  const result = new Map<string, XlsxPrintSettings>();
+  for (const { name, localSheetId, targetPath } of sheets) {
+    if (!wanted.has(name)) continue;
+    const doc = await readPart(zip.file(targetPath)!);
+    const root = doc.documentElement;
+    const get = (key: string): Element | undefined => getDirectChildren(root, key)[0];
+    const attrs = (key: string) => Object.fromEntries(
+      Array.from(get(key)?.attributes ?? [], (attr) => [attr.localName, attr.value]),
+    );
+    const readBreaks = (axis: string) => Array.from(get(axis)?.children ?? [])
+      .filter((el) => el.localName === 'brk' && ['1', 'true'].includes(el.getAttribute('man') ?? ''))
+      .map((el) => Number(el.getAttribute('id')))
+      .filter((index) => Number.isSafeInteger(index) && index > 0);
+    const named = (key: string) => definitions.find((el) =>
+      el.getAttribute('localSheetId') === String(localSheetId) && el.getAttribute('name') === key,
+    )?.textContent ?? '';
+    const headerFooterElement = get('headerFooter');
+    const headerFooterAttrs = attrs('headerFooter');
+    const headerFooterText = (key: string) => headerFooterElement
+      ? getDirectChildren(headerFooterElement, key)[0]?.textContent ?? ''
+      : '';
+    const headerFooter: XlsxPrintHeaderFooter | undefined = headerFooterElement && {
+      differentFirst: ['1', 'true'].includes(headerFooterAttrs.differentFirst),
+      differentOddEven: ['1', 'true'].includes(headerFooterAttrs.differentOddEven),
+      alignWithMargins: !['0', 'false'].includes(headerFooterAttrs.alignWithMargins),
+      scaleWithDoc: !['0', 'false'].includes(headerFooterAttrs.scaleWithDoc),
+      oddHeader: headerFooterText('oddHeader'), oddFooter: headerFooterText('oddFooter'),
+      evenHeader: headerFooterText('evenHeader'), evenFooter: headerFooterText('evenFooter'),
+      firstHeader: headerFooterText('firstHeader'), firstFooter: headerFooterText('firstFooter'),
+    };
+    result.set(name, {
+      area: named('_xlnm.Print_Area'),
+      titles: named('_xlnm.Print_Titles'),
+      setup: attrs('pageSetup'),
+      margins: attrs('pageMargins'),
+      options: attrs('printOptions'),
+      headerFooter,
+      fitToPage: ['1', 'true'].includes(get('sheetPr')?.getElementsByTagNameNS('*', 'pageSetUpPr')[0]?.getAttribute('fitToPage') ?? ''),
+      rowBreaks: readBreaks('rowBreaks'),
+      colBreaks: readBreaks('colBreaks'),
+    });
+  }
+  return result;
 }
 
 /**

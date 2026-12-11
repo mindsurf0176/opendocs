@@ -42,8 +42,14 @@ import {
   Link2,
   Unlink,
   FileText,
+  Eye,
+  Edit3,
+  Loader2,
 } from 'lucide-react';
 import type { DocumentFormat, RichDocumentModel } from '../types/document';
+import { serializeHwpx } from '../formats/hwpx';
+import { HangulLayoutView } from '../components/HangulLayoutView';
+import { OfficeLayoutView } from '../components/OfficeLayoutView';
 import { FindBar } from '../components/FindBar';
 
 interface RichDocEditorProps {
@@ -149,12 +155,23 @@ export function RichDocEditor({
 }: RichDocEditorProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
   const lastDocIdRef = useRef(docId);
+  const isHangul = format === 'hwpx' || format === 'hwp';
+  const canViewDocxLayout = format === 'docx' && model.originalFormat === 'docx' && Boolean(model.originalBytes);
+  const prevViewDocIdRef = useRef(docId);
+  const [viewMode, setViewMode] = useState<'layout' | 'edit'>(() =>
+    isHangul && Boolean(model.originalBytes) ? 'layout' : 'edit',
+  );
+  const [editedPreviewBytes, setEditedPreviewBytes] = useState<Uint8Array | null>(null);
+  const [hangulPageTexts, setHangulPageTexts] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [pageView, setPageView] = useState(false);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
   const [linkDraft, setLinkDraft] = useState('');
+  const isHangulLayoutActive = isHangul && viewMode === 'layout';
+  const isDocxLayoutActive = canViewDocxLayout && viewMode === 'layout' && !findOpen;
+  const isLayoutActive = isHangulLayoutActive || isDocxLayoutActive;
 
   const editor = useEditor({
     extensions: [
@@ -181,6 +198,53 @@ export function RichDocEditor({
       });
     },
   });
+
+  useEffect(() => {
+    if (prevViewDocIdRef.current !== docId) {
+      prevViewDocIdRef.current = docId;
+      setViewMode(isHangul && Boolean(model.originalBytes) ? 'layout' : 'edit');
+      setEditedPreviewBytes(null);
+      setHangulPageTexts([]);
+    }
+  }, [docId, isHangul, model.originalBytes]);
+
+  useEffect(() => {
+    if (canViewDocxLayout && findOpen) setViewMode('edit');
+  }, [canViewDocxLayout, findOpen]);
+
+  useEffect(() => {
+    if (!isHangul || viewMode !== 'layout') {
+      return;
+    }
+    if (!dirty && model.originalBytes) {
+      setEditedPreviewBytes(null);
+      return;
+    }
+    let cancelled = false;
+    void serializeHwpx(model.html, {
+      headerText: model.headerText,
+      footerText: model.footerText,
+      originalBytes: model.originalFormat === 'hwpx' ? model.originalBytes : undefined,
+    })
+      .then((bytes) => {
+        if (!cancelled) setEditedPreviewBytes(bytes);
+      })
+      .catch(() => {
+        // Keep fallback editor mode available if serialization fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isHangul,
+    viewMode,
+    dirty,
+    model.html,
+    model.headerText,
+    model.footerText,
+    model.originalFormat,
+    model.originalBytes,
+  ]);
 
   useEffect(() => {
     if (!editor) return;
@@ -296,6 +360,27 @@ export function RichDocEditor({
     setLinkPopoverOpen(false);
   };
 
+  const hangulMatches = useMemo(() => {
+    if (!isHangulLayoutActive || !searchQuery.trim()) return [];
+    const q = searchQuery.trim().toLowerCase();
+    const hits: Array<{ pageIndex: number }> = [];
+    hangulPageTexts.forEach((txt, pageIndex) => {
+      const lower = txt.toLowerCase();
+      let idx = lower.indexOf(q);
+      while (idx !== -1) {
+        hits.push({ pageIndex });
+        idx = lower.indexOf(q, idx + Math.max(1, q.length));
+      }
+    });
+    return hits;
+  }, [isHangulLayoutActive, searchQuery, hangulPageTexts]);
+
+  const activeHangulMatchPageIndex = useMemo(() => {
+    if (!isHangulLayoutActive || !findOpen || hangulMatches.length === 0) return null;
+    const clampedIdx = Math.min(activeMatchIdx, hangulMatches.length - 1);
+    return hangulMatches[clampedIdx]?.pageIndex ?? null;
+  }, [isHangulLayoutActive, findOpen, hangulMatches, activeMatchIdx]);
+
   if (!editor) return null;
 
   const isInTable = editor.isActive('table');
@@ -304,6 +389,8 @@ export function RichDocEditor({
     (editor.getAttributes('heading').lineHeight as string | undefined) ??
     (editor.getAttributes('paragraph').lineHeight as string | undefined) ??
     '';
+  const totalMatchCount = isHangulLayoutActive ? hangulMatches.length : searchMatches.length;
+  const modePrefix = isHangul ? 'hangul' : 'docx';
 
   const outlineItems = (() => {
     const items: Array<{ pos: number; level: number; text: string }> = [];
@@ -331,26 +418,67 @@ export function RichDocEditor({
           setSearchQuery(q);
           setActiveMatchIdx(0);
         }}
-        matchCount={searchMatches.length}
-        activeMatchIndex={activeMatchIdx}
+        matchCount={totalMatchCount}
+        activeMatchIndex={totalMatchCount > 0 ? Math.min(activeMatchIdx, totalMatchCount - 1) : 0}
         onPrev={() => {
-          if (searchMatches.length === 0) return;
-          const next = (activeMatchIdx - 1 + searchMatches.length) % searchMatches.length;
+          if (totalMatchCount === 0) return;
+          const next = (activeMatchIdx - 1 + totalMatchCount) % totalMatchCount;
           setActiveMatchIdx(next);
-          jumpToMatch(next);
+          if (!isLayoutActive) jumpToMatch(next);
         }}
         onNext={() => {
-          if (searchMatches.length === 0) return;
-          const next = (activeMatchIdx + 1) % searchMatches.length;
+          if (totalMatchCount === 0) return;
+          const next = (activeMatchIdx + 1) % totalMatchCount;
           setActiveMatchIdx(next);
-          jumpToMatch(next);
+          if (!isLayoutActive) jumpToMatch(next);
         }}
-        supportsReplace
+        supportsReplace={!isLayoutActive}
         onReplace={replaceCurrent}
         onReplaceAll={replaceAll}
       />
       {/* Formatting Ribbon */}
       <div className="editor-subbar flex items-center gap-1 px-2.5 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
+        {(isHangul || canViewDocxLayout) && (
+          <>
+            <div
+              role="group"
+              aria-label={isHangul ? '한글 보기 모드' : 'DOCX 보기 모드'}
+              className="inline-flex items-center p-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] shrink-0"
+            >
+              <button
+                type="button"
+                aria-pressed={isLayoutActive}
+                data-testid={`${modePrefix}-mode-layout`}
+                onClick={() => {
+                  if (canViewDocxLayout) {
+                    onFindOpenChange(false);
+                    setSearchQuery('');
+                    setLinkPopoverOpen(false);
+                  }
+                  setViewMode('layout');
+                }}
+                className={`toolbar-seg ${isLayoutActive ? 'active' : ''}`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>원본 양식</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={!isLayoutActive}
+                data-testid={`${modePrefix}-mode-edit`}
+                onClick={() => setViewMode('edit')}
+                className={`toolbar-seg ${!isLayoutActive ? 'active' : ''}`}
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>텍스트 편집</span>
+              </button>
+            </div>
+            {!isLayoutActive && <div className="toolbar-divider" />}
+          </>
+        )}
+
+        {!isLayoutActive && (
+          <>
         <button
           type="button"
           onClick={() => editor.chain().focus().undo().run()}
@@ -734,25 +862,29 @@ export function RichDocEditor({
           <FileText className="w-3.5 h-3.5" />
           <span className="hidden xl:inline">페이지 뷰</span>
         </button>
+          </>
+        )}
 
         <div className="flex-1" />
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            data-testid="rich-outline-toggle"
-            onClick={() => setOutlineOpen((v) => !v)}
-            className={`toolbar-btn ${outlineOpen ? 'active' : ''}`}
-            title="문서 목차(아웃라인)"
-          >
-            <ListTree className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">목차</span>
-          </button>
+          {!isLayoutActive && (
+            <button
+              type="button"
+              data-testid="rich-outline-toggle"
+              onClick={() => setOutlineOpen((v) => !v)}
+              className={`toolbar-btn ${outlineOpen ? 'active' : ''}`}
+              title="문서 목차(아웃라인)"
+            >
+              <ListTree className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">목차</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onFindOpenChange(!findOpen)}
             className={`toolbar-icon-btn ${findOpen ? 'active' : ''}`}
-            title="찾기/바꾸기 (Cmd/Ctrl+F)"
+            title={isDocxLayoutActive ? '텍스트 편집에서 찾기 (Cmd/Ctrl+F)' : '찾기/바꾸기 (Cmd/Ctrl+F)'}
             aria-label="찾기"
           >
             <Search className="w-4 h-4" />
@@ -782,7 +914,7 @@ export function RichDocEditor({
         </div>
       </div>
 
-      {linkPopoverOpen && (
+      {linkPopoverOpen && !isLayoutActive && (
         <form
           data-testid="rich-link-popover"
           onSubmit={(e) => {
@@ -855,8 +987,47 @@ export function RichDocEditor({
         </div>
       )}
 
+      {isDocxLayoutActive && model.originalBytes && (
+        <OfficeLayoutView key={docId} format="docx" bytes={model.originalBytes}
+          dirty={Boolean(dirty)} onSwitchToEdit={() => setViewMode('edit')} />
+      )}
+
+      {/* Hangul Original Layout Viewer (when active) */}
+      {isHangulLayoutActive && (
+        !dirty && model.originalBytes ? (
+          <HangulLayoutView
+            bytes={model.originalBytes}
+            format={format === 'hwp' ? 'hwp' : 'hwpx'}
+            isEditedPreview={false}
+            activeMatchPageIndex={activeHangulMatchPageIndex}
+            onPagesTextReady={setHangulPageTexts}
+            onSwitchToEdit={() => setViewMode('edit')}
+          />
+        ) : editedPreviewBytes ? (
+          <HangulLayoutView
+            bytes={editedPreviewBytes}
+            format="hwpx"
+            isEditedPreview={Boolean(dirty)}
+            activeMatchPageIndex={activeHangulMatchPageIndex}
+            onPagesTextReady={setHangulPageTexts}
+            onSwitchToEdit={() => setViewMode('edit')}
+          />
+        ) : (
+          <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-2.5 text-xs text-[var(--text-secondary)] bg-[var(--canvas)]">
+            <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)]" />
+            <span>한글 편집 미리보기 생성 중…</span>
+          </div>
+        )
+      )}
+
       {/* Paper Canvas (+ Optional Outline Sidebar) */}
-      <div className="flex-1 min-h-0 flex overflow-hidden bg-[var(--canvas)]">
+      <div
+        className={
+          isLayoutActive
+            ? 'hidden'
+            : 'flex-1 min-h-0 flex overflow-hidden bg-[var(--canvas)]'
+        }
+      >
         {outlineOpen && (
           <aside
             data-testid="rich-outline-panel"

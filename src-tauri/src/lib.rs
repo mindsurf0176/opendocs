@@ -2,9 +2,14 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
+use tauri::State;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use tauri::{Emitter, Manager};
-use tauri::State;
+
+#[cfg(target_os = "ios")]
+mod ios_export;
+#[cfg(target_os = "macos")]
+mod print_html;
 
 struct PendingOpenFiles(Mutex<Vec<String>>);
 
@@ -15,14 +20,118 @@ struct FileStatInfo {
     size: u64,
 }
 
+fn read_local_bytes(path: &str) -> std::io::Result<Vec<u8>> {
+    #[cfg(target_os = "ios")]
+    if path.starts_with("file://") {
+        use objc2_foundation::{NSString, NSURL};
+        use std::io::{Error, ErrorKind};
+
+        let url = tauri::Url::parse(path)
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid file URL"))?;
+        let local = url
+            .to_file_path()
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid local file URL"))?;
+        let resource = NSURL::URLWithString(&NSString::from_str(path))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "invalid file resource"))?;
+        // Files may hand off a security-scoped URL. Imported copies already inside
+        // the sandbox can still be read when starting access returns false.
+        let scoped = unsafe { resource.startAccessingSecurityScopedResource() };
+        let bytes = std::fs::read(local);
+        if scoped {
+            unsafe { resource.stopAccessingSecurityScopedResource() };
+        }
+        return bytes;
+    }
+    std::fs::read(path)
+}
+
 #[tauri::command]
-fn read_local_file(path: String) -> Result<Vec<u8>, String> {
-    std::fs::read(&path).map_err(|e| format!("파일을 읽지 못했습니다 ({path}): {e}"))
+async fn read_local_file(path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || read_local_bytes(&path))
+        .await
+        .map_err(|_| "파일을 읽지 못했습니다.")?
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| format!("파일을 읽지 못했습니다: {}", e.kind()))
 }
 
 #[tauri::command]
 fn write_local_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
     std::fs::write(&path, bytes).map_err(|e| format!("파일을 저장하지 못했습니다 ({path}): {e}"))
+}
+
+#[tauri::command]
+async fn export_ios_file(
+    webview: tauri::Webview,
+    name: String,
+    bytes: Vec<u8>,
+) -> Result<Option<String>, String> {
+    #[cfg(target_os = "ios")]
+    return ios_export::save(webview, name, bytes).await;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (webview, name, bytes);
+        Err("이 기능은 iOS에서만 사용할 수 있습니다.".into())
+    }
+}
+
+#[tauri::command]
+fn open_print_pdf(path: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Read;
+
+        let file = PathBuf::from(path);
+        if !file.is_absolute()
+            || file.extension().and_then(|ext| ext.to_str()) != Some("pdf")
+            || !file.is_file()
+        {
+            return Err("유효한 PDF 파일 경로가 아닙니다.".into());
+        }
+        let mut signature = [0; 5];
+        let mut input =
+            std::fs::File::open(&file).map_err(|_| "저장한 PDF를 확인하지 못했습니다.")?;
+        input
+            .read_exact(&mut signature)
+            .map_err(|_| "저장한 PDF를 확인하지 못했습니다.")?;
+        if &signature != b"%PDF-" {
+            return Err("저장한 파일이 PDF가 아닙니다.".into());
+        }
+        let status = std::process::Command::new("/usr/bin/open")
+            .args(["-b", "com.apple.Preview"])
+            .arg(file)
+            .status()
+            .map_err(|_| "미리보기 앱을 열지 못했습니다.")?;
+        if !status.success() {
+            return Err("미리보기 앱을 열지 못했습니다.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err("이 기능은 macOS에서만 사용할 수 있습니다.".into())
+    }
+}
+
+#[tauri::command]
+async fn render_print_html_pdf(
+    app: tauri::AppHandle,
+    html: String,
+    width_pt: f64,
+    height_pt: f64,
+    margin_pt: f64,
+) -> Result<tauri::ipc::Response, String> {
+    #[cfg(target_os = "macos")]
+    {
+        print_html::render(app, html, width_pt, height_pt, margin_pt)
+            .await
+            .map(tauri::ipc::Response::new)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, html, width_pt, height_pt, margin_pt);
+        Err("이 기능은 macOS에서만 사용할 수 있습니다.".into())
+    }
 }
 
 #[tauri::command]
@@ -72,6 +181,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_local_file,
             write_local_file,
+            export_ios_file,
+            open_print_pdf,
+            render_print_html_pdf,
             stat_local_file,
             take_pending_open_files
         ])
@@ -83,8 +195,14 @@ pub fn run() {
         if let tauri::RunEvent::Opened { urls } = event {
             let paths: Vec<String> = urls
                 .into_iter()
-                .filter_map(|u| u.to_file_path().ok())
-                .map(|p| p.to_string_lossy().into_owned())
+                .filter_map(|url| {
+                    #[cfg(target_os = "ios")]
+                    return (url.scheme() == "file").then(|| url.to_string());
+                    #[cfg(target_os = "macos")]
+                    url.to_file_path()
+                        .ok()
+                        .map(|path| path.to_string_lossy().into_owned())
+                })
                 .collect();
             if !paths.is_empty() {
                 if let Some(state) = app_handle.try_state::<PendingOpenFiles>() {

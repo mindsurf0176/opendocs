@@ -1,0 +1,7 @@
+{
+  "identifier": "android-export",
+  "description": "Write documents created through the Android system document picker",
+  "platforms": ["android"],
+  "windows": ["main"],
+  "permissions": ["fs:allow-write-file"]
+}

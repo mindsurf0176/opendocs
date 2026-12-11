@@ -873,8 +873,12 @@ export async function serializeHwpx(
       <hh:fontface lang="HANGUL" fontCnt="2"><hh:font id="0" face="함초롬바탕" type="TTF" isEmbedded="0"/><hh:font id="1" face="Consolas" type="TTF" isEmbedded="0"/></hh:fontface>
     </hh:fontfaces>
     <hh:borderFills itemCnt="4">
-      <hh:borderFill id="1" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"/>
-      <hh:borderFill id="2" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"/>
+      <hh:borderFill id="1" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0">
+        <hh:leftBorder type="NONE"/><hh:rightBorder type="NONE"/><hh:topBorder type="NONE"/><hh:bottomBorder type="NONE"/>
+      </hh:borderFill>
+      <hh:borderFill id="2" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0">
+        <hh:leftBorder type="NONE"/><hh:rightBorder type="NONE"/><hh:topBorder type="NONE"/><hh:bottomBorder type="NONE"/>
+      </hh:borderFill>
       <hh:borderFill id="3" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0">
         <hh:leftBorder type="SOLID" width="0.12 mm" color="#A1A1AA"/>
         <hh:rightBorder type="SOLID" width="0.12 mm" color="#A1A1AA"/>
@@ -1071,13 +1075,20 @@ ${binManifestXml}
     }
   }
 
+  const standardA4SecPrXml =
+    '<hp:secPr id="" textDirection="HORIZONTAL" spaceColumns="1134" tabStop="8000" outlineShapeIDRef="1" memoShapeIDRef="0" textVerticalWidthHead="0" masterPageCnt="0"><hp:grid lineGrid="0" charGrid="0" wonggojiFormat="0"/><hp:startNum pageStartsOn="BOTH" page="0" pic="0" tbl="0" equation="0"/><hp:visibility hideFirstHeader="0" hideFirstFooter="0" hideFirstMasterPage="0" border="SHOW_ALL" fill="SHOW_ALL" hideFirstPageNum="0" hideFirstEmptyLine="0" showLineNumber="0"/><hp:pagePr landscape="WIDELY" width="59528" height="84188" gutterType="LEFT_ONLY"><hp:margin header="4252" footer="4252" gutter="0" left="8504" right="8504" top="5669" bottom="4252"/></hp:pagePr></hp:secPr>';
+
+  const freshSectionXml = !options?.originalBytes
+    ? sectionXml.replace(/(<hp:run\b[^>]*>)/, `$1${standardA4SecPrXml}`)
+    : sectionXml;
+
   const zip = new JSZip();
   zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
   zip.file('version.xml', versionXml);
   zip.file('META-INF/container.xml', containerXml);
   zip.file('Contents/content.hpf', contentHpf);
   zip.file('Contents/header.xml', headerXml);
-  zip.file('Contents/section0.xml', sectionXml);
+  zip.file('Contents/section0.xml', freshSectionXml);
   for (const img of embeddedImages) {
     zip.file(img.href, img.bytes, { compression: 'STORE' });
   }

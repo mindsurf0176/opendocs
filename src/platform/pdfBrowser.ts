@@ -1,7 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { PdfModel } from '../types/document';
-import { serializePdf } from '../formats/pdf';
+import type { OfficeLayout, PrintTextRun } from './officeLayout';
+import { selectPrintPageIndices } from './printPageRange';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 
@@ -31,39 +31,59 @@ export async function extractPdfPagesTextBrowser(
   return pages;
 }
 
-/**
- * Renders every page (including rotations, blank/merged pages, and burned annotations)
- * of a PdfModel to PNG data URLs for print preview and printing.
- */
-export async function renderPdfPagesToDataUrls(
-  model: PdfModel,
-  scale = 2.0,
-): Promise<Array<{ dataUrl: string; widthPt: number; heightPt: number }>> {
-  const bakedBytes = await serializePdf(model);
-  const loading = pdfjsLib.getDocument({ data: new Uint8Array(bakedBytes) });
-  const pdfDoc = await loading.promise;
-  const out: Array<{ dataUrl: string; widthPt: number; heightPt: number }> = [];
+/** Load authored PDF page geometry, including crop boxes and rotation. */
+export async function loadPdfPrintLayout(bytes: Uint8Array, signal?: AbortSignal, pageRange?: string): Promise<OfficeLayout> {
+  signal?.throwIfAborted();
+  const loading = pdfjsLib.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false });
+  const abort = () => { void loading.destroy().catch(() => {}); };
+  signal?.addEventListener('abort', abort, { once: true });
+  const destroy = () => {
+    signal?.removeEventListener('abort', abort);
+    abort();
+  };
   try {
-    for (let p = 1; p <= pdfDoc.numPages; p++) {
-      const page = await pdfDoc.getPage(p);
-      const baseViewport = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.floor(viewport.width));
-      canvas.height = Math.max(1, Math.floor(viewport.height));
-      const ctx = canvas.getContext('2d');
-      if (!ctx) continue;
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport }).promise;
-      out.push({
-        dataUrl: canvas.toDataURL('image/png'),
-        widthPt: baseViewport.width,
-        heightPt: baseViewport.height,
-      });
+    const pdf = await loading.promise;
+    const sizes = new Map<number, { widthPt: number; heightPt: number }>();
+    for (const index of selectPrintPageIndices(pageRange, pdf.numPages)) {
+      signal?.throwIfAborted();
+      const page = await pdf.getPage(index + 1);
+      const viewport = page.getViewport({ scale: 1 });
+      sizes.set(index, { widthPt: viewport.width, heightPt: viewport.height });
     }
-  } finally {
-    await pdfDoc.destroy();
+    return {
+      count: pdf.numPages,
+      pageSize: (index) => sizes.get(index)!,
+      aspectRatio: (index) => sizes.get(index)!.widthPt / sizes.get(index)!.heightPt,
+      async textRuns(index) {
+        const page = await pdf.getPage(index + 1);
+        const viewport = page.getViewport({ scale: 1 });
+        const { items } = await page.getTextContent();
+        const runs: PrintTextRun[] = [];
+        for (const item of items) {
+          if (!('str' in item)) continue;
+          const [a, b, , , x, y] = pdfjsLib.Util.transform(viewport.transform, item.transform);
+          const height = item.height * viewport.scale;
+          const angle = Math.atan2(b, a);
+          runs.push({ text: item.str, x: x + Math.sin(angle) * height, y: y - Math.cos(angle) * height,
+            width: item.width * viewport.scale, height, angle });
+        }
+        return runs;
+      },
+      async render(canvas, index, width, dpr) {
+        signal?.throwIfAborted();
+        const page = await pdf.getPage(index + 1);
+        const viewport = page.getViewport({ scale: width * dpr / sizes.get(index)!.widthPt });
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const canvasContext = canvas.getContext('2d');
+        if (!canvasContext) throw new Error('PDF print canvas unavailable');
+        await page.render({ canvasContext, viewport, intent: 'print', background: '#ffffff' }).promise;
+        page.cleanup();
+      },
+      destroy,
+    };
+  } catch (error) {
+    destroy();
+    throw error;
   }
-  return out;
 }

@@ -30,10 +30,13 @@ import {
   Redo2,
   Search,
   AlertTriangle,
+  Eye,
+  Edit3,
 } from 'lucide-react';
 import type { PresentationModel, SlideData, SlideElement } from '../types/document';
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
+import { OfficeLayoutView } from '../components/OfficeLayoutView';
 
 interface PresentationEditorProps {
   docId: string;
@@ -57,7 +60,14 @@ export function PresentationEditor({
   findOpen,
   onFindOpenChange,
 }: PresentationEditorProps) {
-  const history = useUndoHistory(model, onChange, docId);
+  const [layoutDocId, setLayoutDocId] = useState<string | null>(null);
+  const layoutActive = layoutDocId === docId && Boolean(model.originalBytes);
+  const history = useUndoHistory(
+    model,
+    (next) => onChange({ ...next, originalBytes: model.originalBytes }),
+    docId,
+    !layoutActive,
+  );
   const slideIdx = Math.min(model.activeSlideIndex, Math.max(0, model.slides.length - 1));
   const slide = model.slides[slideIdx];
   const [selectedElId, setSelectedElId] = useState<string | null>(null);
@@ -103,6 +113,10 @@ export function PresentationEditor({
     origW: number;
     origH: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (findOpen) setLayoutDocId(null);
+  }, [findOpen]);
 
   useEffect(() => {
     setEditingShapeId(null);
@@ -380,7 +394,7 @@ export function PresentationEditor({
   };
 
   useEffect(() => {
-    if (presenting || !selectedEl) return;
+    if (layoutActive || presenting || !selectedEl) return;
     const onKey = (e: KeyboardEvent) => {
       const targetEl = e.target as HTMLElement | null;
       const targetTag = targetEl?.tagName;
@@ -515,6 +529,38 @@ export function PresentationEditor({
   };
 
   const aspectClass = model.aspectRatio === '4:3' ? 'aspect-[4/3]' : 'aspect-video';
+  const switchToEdit = () => setLayoutDocId(null);
+  const modeSwitcher = model.originalBytes && (
+    <div role="group" aria-label="PPTX 보기 모드"
+      className="inline-flex items-center p-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] shrink-0">
+      <button type="button" aria-pressed={layoutActive} data-testid="pptx-mode-layout"
+        className={`toolbar-seg ${layoutActive ? 'active' : ''}`}
+        onClick={() => {
+          setLayoutDocId(docId);
+          setSelectedElId(null);
+          setEditingShapeId(null);
+          setSearchQuery('');
+          onFindOpenChange(false);
+        }}>
+        <Eye className="w-3.5 h-3.5" /> 원본 양식
+      </button>
+      <button type="button" aria-pressed={!layoutActive} data-testid="pptx-mode-edit"
+        className={`toolbar-seg ${!layoutActive ? 'active' : ''}`} onClick={switchToEdit}>
+        <Edit3 className="w-3.5 h-3.5" /> 슬라이드 편집
+      </button>
+    </div>
+  );
+
+  if (layoutActive && model.originalBytes) {
+    return (
+      <div className="flex flex-col h-full min-h-0 relative">
+        <div className="editor-subbar flex items-center px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] shrink-0">
+          {modeSwitcher}
+        </div>
+        <OfficeLayoutView key={docId} format="pptx" bytes={model.originalBytes} dirty={Boolean(dirty)} onSwitchToEdit={switchToEdit} />
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col h-full min-h-0 relative">
@@ -544,6 +590,8 @@ export function PresentationEditor({
 
       {/* Slide Toolbar */}
       <div className="editor-subbar flex items-center gap-1.5 px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
+        {modeSwitcher}
+        {modeSwitcher && <div className="toolbar-divider" />}
         <button
           type="button"
           onClick={history.undo}

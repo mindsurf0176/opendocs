@@ -293,6 +293,17 @@ textarea:focus-visible {
   );
 }
 
+.hangul-svg-host {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.hangul-svg-host > svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 /* Safe-area & touch scrolling utilities */
 .safe-top {
   padding-top: env(safe-area-inset-top);
@@ -314,6 +325,12 @@ textarea:focus-visible {
 
 .editor-subbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Compact header: secondary editor tools live in the workspace drawer. */
+@media (max-width: 639px) {
+  .toolbar-btn.mobile-desktop-action,
+  .toolbar-icon-btn.mobile-desktop-action { display: none; }
 }
 
 /* Mobile touch ergonomics */

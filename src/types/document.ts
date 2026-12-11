@@ -164,6 +164,8 @@ export interface PdfPageItem {
 
 export interface PdfModel {
   sourceBytes: Uint8Array;
+  /** Last saved PDF, separate from the base used by ongoing page/annotation edits. */
+  savedPrintBytes?: Uint8Array;
   pages: PdfPageItem[];
   annotations: PdfAnnotation[];
 }

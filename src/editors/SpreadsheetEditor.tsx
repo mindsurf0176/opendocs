@@ -17,9 +17,12 @@ import {
   Search,
   AlertTriangle,
   PanelTop,
+  Eye,
+  Edit3,
 } from 'lucide-react';
 import type {
   CellNumberFormat,
+  DocumentFormat,
   SheetCell,
   SheetCellStyle,
   SheetMerge,
@@ -40,11 +43,15 @@ import {
 } from '../formats/spreadsheet';
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
+import { XlsxLayoutView } from '../components/XlsxLayoutView';
 
 interface SpreadsheetEditorProps {
   docId: string;
+  format: DocumentFormat;
+  dirty: boolean;
   model: WorkbookModel;
   onChange: (next: WorkbookModel) => void;
+  onSelectSheet: (index: number) => void;
   onExportFormat: (target: 'xlsx' | 'csv') => void;
   findOpen: boolean;
   onFindOpenChange: (open: boolean) => void;
@@ -70,13 +77,29 @@ const TEXT_COLOR_SWATCHES = [
 
 export function SpreadsheetEditor({
   docId,
+  format,
+  dirty,
   model,
   onChange,
+  onSelectSheet,
   onExportFormat,
   findOpen,
   onFindOpenChange,
 }: SpreadsheetEditorProps) {
-  const history = useUndoHistory(model, onChange, docId);
+  const [layoutDocId, setLayoutDocId] = useState<string | null>(null);
+  const layoutBytes = format === 'xlsx' ? model.originalBytes : undefined;
+  const layoutActive = layoutDocId === docId && Boolean(layoutBytes) && !findOpen;
+  const history = useUndoHistory(
+    model,
+    (next) => onChange({ ...next, originalBytes: model.originalBytes,
+      originalBaseline: model.originalBaseline, preservedFeatures: model.preservedFeatures }),
+    docId,
+    !layoutActive,
+  );
+
+  useEffect(() => {
+    if (findOpen) setLayoutDocId(null);
+  }, [findOpen]);
   const sheetIdx = Math.min(model.activeSheetIndex, Math.max(0, model.sheets.length - 1));
   const sheet = model.sheets[sheetIdx];
 
@@ -147,7 +170,7 @@ export function SpreadsheetEditor({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [sheetIdx]);
+  }, [sheetIdx, layoutActive]);
 
   // Precompute non-empty evaluated cell values once per sheet/workbook change
   const evaluatedMap = useMemo(() => {
@@ -743,6 +766,47 @@ export function SpreadsheetEditor({
   const topSpacerH = useVirtual ? Math.max(0, visStart - bodyMinRow) * ROW_HEIGHT : 0;
   const bottomSpacerH = useVirtual ? Math.max(0, sheet.rowCount - 1 - visEnd) * ROW_HEIGHT : 0;
 
+  const switchToEdit = () => setLayoutDocId(null);
+  const modeSwitcher = layoutBytes && (
+    <div role="group" aria-label="XLSX 보기 모드"
+      className="inline-flex items-center p-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] shrink-0">
+      <button type="button" aria-pressed={layoutActive} data-testid="xlsx-mode-layout"
+        className={`toolbar-seg ${layoutActive ? 'active' : ''}`}
+        onClick={() => {
+          setLayoutDocId(docId);
+          setSearchQuery('');
+          setEditing(false);
+          setRenamingSheetIdx(null);
+          setScrollTop(0);
+          onFindOpenChange(false);
+        }}>
+        <Eye className="w-3.5 h-3.5" /> 원본 양식
+      </button>
+      <button type="button" aria-pressed={!layoutActive} data-testid="xlsx-mode-edit"
+        className={`toolbar-seg ${!layoutActive ? 'active' : ''}`} onClick={switchToEdit}>
+        <Edit3 className="w-3.5 h-3.5" /> 셀 편집
+      </button>
+    </div>
+  );
+
+  if (layoutActive && layoutBytes) {
+    return (
+      <div className="flex flex-col h-full min-h-0 min-w-0 bg-[var(--surface)]">
+        <div className="editor-subbar flex items-center px-3 py-1.5 border-b border-[var(--border)] shrink-0">
+          {modeSwitcher}
+        </div>
+        <XlsxLayoutView
+          key={docId}
+          bytes={layoutBytes}
+          dirty={dirty}
+          activeSheet={sheet?.name}
+          onSelectSheet={(name) => onSelectSheet(model.sheets.findIndex((item) => item.name === name))}
+          onSwitchToEdit={switchToEdit}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col h-full min-h-0 bg-[var(--surface)] relative">
       <FindBar
@@ -776,6 +840,8 @@ export function SpreadsheetEditor({
 
       {/* Formatting toolbar */}
       <div className="editor-subbar flex items-center gap-1.5 px-3 py-1.5 border-b border-[var(--border)] overflow-x-auto shrink-0">
+        {modeSwitcher}
+        {modeSwitcher && <div className="toolbar-divider" />}
         <button
           type="button"
           onClick={history.undo}
@@ -1325,7 +1391,7 @@ export function SpreadsheetEditor({
               key={s.id}
               type="button"
               onClick={() => {
-                onChange({ ...model, activeSheetIndex: idx });
+                onSelectSheet(idx);
                 setSelected({ row: 0, col: 0 });
                 setRangeEnd({ row: 0, col: 0 });
                 setEditing(false);

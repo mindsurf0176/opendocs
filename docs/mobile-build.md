@@ -29,9 +29,9 @@ pnpm tauri android init --ci
 
 ## File & Touch Integrations
 
-- **Android Storage Access Framework (`content://`)**: `src/platform/fileSystem.ts` routes `content://` URIs returned by Android's document picker through `@tauri-apps/plugin-fs` (`readFile` / `writeFile`) and decodes percent-encoded document names while keeping standard filesystem paths on Rust `read_local_file` / `write_local_file` commands.
-- **iOS Files & Share Sheet**: `src-tauri/src/lib.rs` handles `tauri::RunEvent::Opened` URL events and queues paths for `take_pending_open_files` / `opendocs://open-files`.
-- **Touch Ergonomics**: `src/styles/app.css`, `src/App.tsx`, and `src/editors/PdfEditor.tsx` provide `100dvh` sizing, `env(safe-area-inset-*)` padding, a 44px-target mobile bottom quick-action bar (`mobile-bottom-bar`), and two-finger pinch-to-zoom on PDF canvases.
+- **Android document chooser**: Android imports the selected WebView `File` with its provider-supplied name rather than guessing an extension from an opaque `content://` identifier. A separate Android-only capability writes copies through the system save picker; imported files are not overwrite targets.
+- **iOS Files**: The system picker imports a copy. The native reader accepts `file://` URLs, retains security-scoped access only while reading, and returns bytes without exposing the temporary file as a save target. Files handed off by the OS follow the same reader and are consumed from one queue. Saving first stages real bytes in a private temporary file; Files exports a copy via `UIDocumentPickerViewController`.
+- **Mobile workspace**: The home screen puts file opening and recent documents before a collapsed sample chooser. File selection shows progress and keeps readable files open even if another file fails. The editor keeps main actions within reach, moves secondary actions to the document drawer, and uses safe-area padding and a 44px-target bottom bar.
 
 ## Open Core Store Billing Contract (`mobile-store` only)
 

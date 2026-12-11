@@ -18,6 +18,7 @@ export function useUndoHistory<T>(
   current: T,
   onChange: (next: T) => void,
   resetKey?: string,
+  shortcutsEnabled = true,
 ): UndoHistory<T> {
   const pastRef = useRef<T[]>([]);
   const futureRef = useRef<T[]>([]);
@@ -64,6 +65,7 @@ export function useUndoHistory<T>(
   }, [onChange]);
 
   useEffect(() => {
+    if (!shortcutsEnabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       const target = e.target as HTMLElement | null;
@@ -87,7 +89,7 @@ export function useUndoHistory<T>(
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undo, redo]);
+  }, [undo, redo, shortcutsEnabled]);
 
   return {
     push,

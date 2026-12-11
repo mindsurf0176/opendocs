@@ -28,22 +28,21 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-function basenameFromPath(filePath: string): string {
+export function isIosTauriRuntime(): boolean {
+  return isTauriRuntime() && (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+}
+
+export function basenameFromPath(filePath: string): string {
+  const uri = /^(file|content):\/\//i.test(filePath);
   let target = filePath;
-  if (target.startsWith('content://')) {
-    try {
-      target = decodeURIComponent(target);
-    } catch {
-      // Keep raw URI when percent-decoding fails
-    }
+  if (uri) {
+    try { target = decodeURIComponent(new URL(filePath).pathname); }
+    catch { /* A malformed provider path can still have a usable basename. */ }
   }
   const parts = target.split(/[/\\]/);
-  let base = parts[parts.length - 1] || filePath;
-  if (filePath.startsWith('content://') && base.includes(':')) {
-    const colonParts = base.split(':');
-    base = colonParts[colonParts.length - 1] || base;
-  }
-  return base;
+  const base = parts[parts.length - 1] || '문서';
+  return filePath.startsWith('content://') ? base.slice(base.lastIndexOf(':') + 1) || base : base;
 }
 
 export async function readNativeFilePath(filePath: string): Promise<OpenedLocalFile> {
@@ -57,11 +56,11 @@ export async function readNativeFilePath(filePath: string): Promise<OpenedLocalF
     };
   }
   const { invoke } = await import('@tauri-apps/api/core');
-  const raw = await invoke<number[]>('read_local_file', { path: filePath });
+  const raw = await invoke<ArrayBuffer | number[]>('read_local_file', { path: filePath });
   return {
     name: basenameFromPath(filePath),
-    bytes: new Uint8Array(raw),
-    nativePath: filePath,
+    bytes: new Uint8Array(raw instanceof ArrayBuffer ? raw : Array.from(raw)),
+    nativePath: isIosTauriRuntime() || filePath.startsWith('file://') ? undefined : filePath,
   };
 }
 
@@ -79,59 +78,63 @@ export async function statNativeFile(
 
 export async function subscribeNativeOpenFiles(
   onPaths: (paths: string[]) => void,
+  signal?: AbortSignal,
 ): Promise<() => void> {
-  if (!isTauriRuntime()) return () => {};
+  if (!isTauriRuntime() || signal?.aborted) return () => {};
   const [{ invoke }, { listen }] = await Promise.all([
     import('@tauri-apps/api/core'),
     import('@tauri-apps/api/event'),
   ]);
 
-  const unlisten = await listen<string[]>('opendocs://open-files', (event) => {
-    if (Array.isArray(event.payload) && event.payload.length > 0) {
-      onPaths(event.payload);
-    }
-  });
-
-  // Drain any files queued before frontend mounted (CLI args or macOS cold-start double-click)
-  try {
-    const pending = await invoke<string[]>('take_pending_open_files');
-    if (Array.isArray(pending) && pending.length > 0) {
-      onPaths(pending);
-    }
-  } catch {
-    // Ignore if command unavailable
-  }
-
-  return unlisten;
+  // Notifications only wake up the queue. Reading the queue also handles
+  // cold starts without reopening URLs that arrive while the listener mounts.
+  let stopped = false;
+  let pending = Promise.resolve();
+  const drain = () => {
+    pending = pending.then(async () => {
+      if (stopped || signal?.aborted) return;
+      const paths = await invoke<string[]>('take_pending_open_files');
+      if (!stopped && !signal?.aborted && Array.isArray(paths) && paths.length) onPaths(paths);
+    }).catch(() => {});
+  };
+  const unlisten = await listen('opendocs://open-files', drain);
+  drain();
+  return () => { stopped = true; unlisten(); };
 }
 
-export async function pickLocalFiles(): Promise<OpenedLocalFile[]> {
-  // 0. Tauri native desktop/mobile open dialog
-  if (isTauriRuntime()) {
+export interface LocalFileSelection {
+  name: string;
+  read: () => Promise<OpenedLocalFile>;
+}
+
+export function selectNativeFile(path: string): LocalFileSelection {
+  return { name: basenameFromPath(path), read: () => readNativeFilePath(path) };
+}
+
+function selectBrowserFile(file: File, handle?: BrowserFileHandle): LocalFileSelection {
+  return { name: file.name, read: async () => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), handle }) };
+}
+
+export async function pickLocalFiles(): Promise<LocalFileSelection[]> {
+  // Android's WebView document chooser resolves provider display names even when its
+  // content URI ends in a numeric ID, and does not expose it as an overwrite target.
+  const android = /Android/i.test(navigator.userAgent);
+  if (isTauriRuntime() && !android) {
     const { open } = await import('@tauri-apps/plugin-dialog');
     const selected = await open({
       multiple: true,
       directory: false,
-      filters: [
-        {
-          name: 'OpenDocs 지원 문서',
-          extensions: ALL_ACCEPTED_EXTENSIONS.split(',').map((ext) => ext.replace(/^\./, '')),
-        },
-      ],
+      ...(isIosTauriRuntime() ? { pickerMode: 'document', fileAccessMode: 'copy' } as const : {
+        filters: [{ name: 'OpenDocs 지원 문서', extensions: ALL_ACCEPTED_EXTENSIONS.split(',').map((ext) => ext.slice(1)) }],
+      }),
     });
-    if (!selected) return [];
-    const paths = Array.isArray(selected) ? selected : [selected];
-    const results: OpenedLocalFile[] = [];
-    for (const p of paths) {
-      results.push(await readNativeFilePath(p));
-    }
-    return results;
+    return (selected ?? []).map(selectNativeFile);
   }
 
   const win = window as WindowWithFS;
 
   // 1. Desktop Browser File System Access API (supports direct save-back)
-  if (typeof win.showOpenFilePicker === 'function') {
+  if (!android && typeof win.showOpenFilePicker === 'function') {
     try {
       const handles = await win.showOpenFilePicker({
         multiple: true,
@@ -145,28 +148,18 @@ export async function pickLocalFiles(): Promise<OpenedLocalFile[]> {
         ],
         excludeAcceptAllOption: false,
       });
-      const results: OpenedLocalFile[] = [];
-      for (const handle of handles) {
-        const file = await handle.getFile();
-        const buf = await file.arrayBuffer();
-        results.push({
-          name: file.name,
-          bytes: new Uint8Array(buf),
-          handle,
-        });
-      }
-      return results;
+      return handles.map((handle) => ({ name: handle.name, read: async () => selectBrowserFile(await handle.getFile(), handle).read() }));
     } catch (err) {
       if ((err as DOMException)?.name === 'AbortError') return [];
     }
   }
 
   // 2. Universal fallback (iOS Safari, Android Chrome, Firefox, WebView)
-  return new Promise<OpenedLocalFile[]>((resolve) => {
+  return new Promise<LocalFileSelection[]>((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
-    input.accept = ALL_ACCEPTED_EXTENSIONS;
+    if (!android) input.accept = ALL_ACCEPTED_EXTENSIONS;
     input.style.display = 'none';
     document.body.appendChild(input);
 
@@ -174,26 +167,18 @@ export async function pickLocalFiles(): Promise<OpenedLocalFile[]> {
       if (input.parentNode) input.parentNode.removeChild(input);
     };
 
-    input.addEventListener('change', async () => {
-      const files = Array.from(input.files ?? []);
-      const results: OpenedLocalFile[] = [];
-      for (const file of files) {
-        const buf = await file.arrayBuffer();
-        results.push({
-          name: file.name,
-          bytes: new Uint8Array(buf),
-        });
-      }
+    input.addEventListener('change', () => {
+      const files = Array.from(input.files ?? [], (file) => selectBrowserFile(file));
       cleanup();
-      resolve(results);
-    });
+      resolve(files);
+    }, { once: true });
 
     input.addEventListener('cancel', () => {
       cleanup();
       resolve([]);
-    });
+    }, { once: true });
 
-    input.click();
+    try { input.click(); } catch (error) { cleanup(); reject(error); }
   });
 }
 
@@ -219,7 +204,15 @@ export async function saveBytesToDisk(
     mimeType?: string;
   },
 ): Promise<{ savedName: string; handle?: unknown; nativePath?: string }> {
-  // 0. Tauri native desktop/mobile direct save / Save As
+  // iOS exports a populated copy through Files, never a temporary import path.
+  if (isIosTauriRuntime()) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const savedName = await invoke<string | null>('export_ios_file', { name: filename, bytes: Array.from(bytes) });
+    if (!savedName) throw new DOMException('Save cancelled', 'AbortError');
+    return { savedName };
+  }
+
+  // 0. Tauri native desktop/Android direct save / Save As
   if (isTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
     let targetPath = !options?.forceSaveAs ? options?.nativePath : undefined;
@@ -247,10 +240,11 @@ export async function saveBytesToDisk(
         bytes: Array.from(bytes),
       });
     }
-    return {
-      savedName: basenameFromPath(targetPath),
-      nativePath: targetPath,
-    };
+    // Android's document provider may return an opaque URI and may not retain
+    // the write grant across sessions. Keep the user-visible name, not the URI.
+    return targetPath.startsWith('content://')
+      ? { savedName: filename }
+      : { savedName: basenameFromPath(targetPath), nativePath: targetPath };
   }
 
   const win = window as WindowWithFS;

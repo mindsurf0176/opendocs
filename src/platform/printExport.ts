@@ -1,9 +1,13 @@
 import { marked } from 'marked';
 import type { OpenDocument, SheetData, WorkbookModel } from '../types/document';
 import { cellKey, evaluateCellValue, formatCellDisplay } from '../formats/spreadsheet';
-import { renderPdfPagesToDataUrls } from './pdfBrowser';
+import { getExtension } from '../formats/registry';
+import type { OfficeLayoutFormat, PrintTextRun } from './officeLayout';
+import { PrintPageRangeError, selectPrintPageIndices } from './printPageRange';
+import { selectPdfPages, type OfficePrintPage } from './printPdf';
 
 export interface PrintSettings {
+  officeSource?: 'original' | 'editor';
   paperSize: 'A4' | 'Letter' | 'B5';
   orientation: 'portrait' | 'landscape';
   marginMm: 10 | 18 | 25;
@@ -13,11 +17,42 @@ export interface PrintSettings {
   spreadsheetScope: 'active' | 'all';
   showGridlines: boolean;
   includeSlideNotes: boolean;
+  /** 1-based physical pages; undefined prints the whole source. */
+  pageRange?: string;
+}
+
+// The same standalone HTML is used by the iframe and the isolated Mac print renderer.
+const printCsp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" />`;
+
+type FixedPrintSource = { format: OfficeLayoutFormat | 'hwp' | 'hwpx' | 'pdf'; bytes: Uint8Array }
+  | { format: 'xlsx' | 'ods'; bytes: Uint8Array; activeSheet?: string };
+
+function getOriginalPrintSource(doc: OpenDocument): FixedPrintSource | undefined {
+  if (doc.payload.kind === 'rich') {
+    const { originalFormat, originalBytes } = doc.payload.data;
+    if (doc.format === originalFormat && originalBytes) return { format: originalFormat, bytes: originalBytes };
+  }
+  if (doc.format === 'pptx' && doc.payload.kind === 'presentation' && doc.payload.data.originalBytes) {
+    return { format: 'pptx', bytes: doc.payload.data.originalBytes };
+  }
+  if (doc.payload.kind === 'spreadsheet' && doc.payload.data.originalBytes) {
+    const format = doc.format === 'xls' && getExtension(doc.name) === 'ods' ? 'ods' : doc.format;
+    if (format === 'xlsx' || format === 'ods') {
+      const { originalBytes, sheets, activeSheetIndex } = doc.payload.data;
+      return { format, bytes: originalBytes, activeSheet: sheets[activeSheetIndex]?.name };
+    }
+  }
+  if (doc.payload.kind === 'pdf') return { format: 'pdf', bytes: doc.payload.data.savedPrintBytes ?? doc.payload.data.sourceBytes };
+}
+
+export function canPrintOriginal(doc: OpenDocument): boolean {
+  return Boolean(getOriginalPrintSource(doc));
 }
 
 export function getDefaultPrintSettings(doc: OpenDocument): PrintSettings {
   const isPres = doc.payload.kind === 'presentation';
   return {
+    officeSource: canPrintOriginal(doc) && !doc.dirty ? 'original' : 'editor',
     paperSize: 'A4',
     orientation: isPres ? 'landscape' : 'portrait',
     marginMm: 18,
@@ -36,6 +71,24 @@ function escapeHtml(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+// A print document only needs passive markup. Templates parse without loading its resources.
+function passivePrintContent(html: string): string {
+  if (typeof document === 'undefined') return html;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const omitted = 'script,style,iframe,object,embed,link,meta,base,form,input,button,textarea,select,template,video,audio,source,foreignObject,svg,math';
+  template.content.querySelectorAll(omitted).forEach((el) => el.remove());
+  for (const el of template.content.querySelectorAll('*')) {
+    for (const attr of Array.from(el.attributes)) {
+      if (/^(?:on|src|href)|^(?:is|action|formaction|ping|background|poster|data|xlink:href)$/i.test(attr.name)) {
+        if (el.localName === 'img' && attr.name === 'src' && /^data:image\//i.test(attr.value)) continue;
+        el.removeAttributeNode(attr);
+      }
+    }
+  }
+  return template.innerHTML;
 }
 
 function renderSpreadsheetTable(
@@ -110,19 +163,19 @@ function wrapHtmlDocument(
   title: string,
   body: string,
   s: PrintSettings,
-  options?: { pdfFullBleed?: boolean; docHeader?: string; docFooter?: string },
+  options?: { docHeader?: string; docFooter?: string },
 ): string {
-  const pageSizeSpec = `${s.paperSize} ${s.orientation}`;
+  const { widthPt, heightPt } = fittedPageSize(s);
+  const pageSizeSpec = s.paperSize === 'B5' ? `${widthPt}pt ${heightPt}pt` : `${s.paperSize} ${s.orientation}`;
   const scaleFactor = Math.max(50, Math.min(150, s.scalePercent)) / 100;
-  const widthPct = `${Math.round((100 / scaleFactor) * 100) / 100}%`;
-  const pageMargin = options?.pdfFullBleed ? '6mm' : `${s.marginMm}mm`;
+  const pageMargin = `${s.marginMm}mm`;
 
   const topHeader =
-    s.showHeaderFooter && !options?.pdfFullBleed && options?.docHeader
+    s.showHeaderFooter && options?.docHeader
       ? `<div class="hdr">${escapeHtml(options.docHeader)}</div>`
       : '';
   const bottomFooter =
-    s.showHeaderFooter && !options?.pdfFullBleed && (options?.docFooter || s.showPageNumbers)
+    s.showHeaderFooter && (options?.docFooter || s.showPageNumbers)
       ? `<div class="ftr">${options?.docFooter ? `<span>${escapeHtml(options.docFooter)}</span>` : ''}${s.showPageNumbers ? `<span class="page-hint">${escapeHtml(title)}</span>` : ''}</div>`
       : '';
 
@@ -130,6 +183,7 @@ function wrapHtmlDocument(
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
+  ${printCsp}
   <title>${escapeHtml(title)}</title>
   <style>
     @page {
@@ -149,11 +203,7 @@ function wrapHtmlDocument(
       margin: 0;
       padding: 0;
     }
-    .print-scale-root {
-      transform: scale(${scaleFactor});
-      transform-origin: top left;
-      width: ${widthPct};
-    }
+    .print-scale-root { zoom: ${scaleFactor}; }
     .hdr { text-align: right; font-size: 11px; color: #64748b; border-bottom: 1px solid #e4e4e7; padding-bottom: 6px; margin-bottom: 16px; }
     .ftr { display: flex; justify-content: space-between; font-size: 11px; color: #64748b; border-top: 1px solid #e4e4e7; padding-top: 6px; margin-top: 20px; }
     .muted { color: #64748b; font-size: 12px; }
@@ -171,18 +221,14 @@ function wrapHtmlDocument(
     .slide { position: relative; width: 100%; border: 1px solid #cbd5e1; overflow: hidden; }
     .slide-num { position: absolute; right: 10px; bottom: 8px; font-size: 11px; color: #64748b; }
     .slide-notes { margin-top: 8px; padding: 8px 12px; border-left: 3px solid #94a3b8; background: #f8fafc; font-size: 12px; color: #334155; white-space: pre-wrap; }
-    .pdf-page { page-break-after: always; text-align: center; margin-bottom: 12px; }
-    .pdf-page:last-child { page-break-after: auto; }
-    .pdf-page img { width: 100%; height: auto; border: 1px solid #e4e4e7; }
-    @media print {
-      .pdf-page img { border: none; }
-    }
+    pre, td, th { overflow-wrap: anywhere; }
+    @media print { pre { background: transparent; } }
   </style>
 </head>
 <body>
   <div class="print-scale-root">
     ${topHeader}
-    ${body}
+    ${passivePrintContent(body)}
     ${bottomFooter}
   </div>
 </body>
@@ -265,25 +311,217 @@ export function buildPrintableHtml(
   return wrapHtmlDocument(doc.name, body, s, { docHeader, docFooter });
 }
 
-/**
- * Builds printable HTML asynchronously, including full PDF page+annotation rasterization.
- */
+export interface PrintPreview {
+  html: string;
+  /** Source page indices in the rendered preview, even when some are excluded. */
+  pageIndices?: number[];
+  pageCount?: number;
+  officePages?: OfficePrintPage[];
+  pdfBytes?: Uint8Array;
+  originalOfficeFallback?: boolean;
+}
+
+const MAX_OFFICE_PRINT_PIXELS = 4_000_000;
+const MAX_OFFICE_PRINT_DATA_CHARS = 96 * 1024 * 1024;
+
+function fittedPageSize(fit: Pick<PrintSettings, 'paperSize' | 'orientation'>) {
+  const widths = { A4: [595.28, 841.89], Letter: [612, 792], B5: [498.90, 708.66] };
+  const [w, h] = widths[fit.paperSize];
+  return fit.orientation === 'landscape' ? { widthPt: h, heightPt: w } : { widthPt: w, heightPt: h };
+}
+
+async function buildOriginalOfficePrintPreview(
+  name: string,
+  source: FixedPrintSource,
+  allSheets: boolean,
+  signal?: AbortSignal,
+  fit?: Pick<PrintSettings, 'paperSize' | 'orientation' | 'marginMm' | 'scalePercent'>,
+  pageRange?: string,
+): Promise<PrintPreview> {
+  signal?.throwIfAborted();
+  const { format, bytes } = source;
+  const layout = format === 'xlsx' || format === 'ods'
+    ? await (await import('./xlsxPrintLayout')).loadSpreadsheetPrintLayout(format, bytes, source.activeSheet, allSheets, signal, name)
+    : format === 'pdf'
+      ? await (await import('./pdfBrowser')).loadPdfPrintLayout(bytes, signal, pageRange)
+      : format === 'hwpx' || format === 'hwp'
+        ? await (await import('./rhwpRenderer')).loadHangulPrintLayout(bytes, signal)
+        : await (await import('./officeLayout')).loadOfficeLayout(format, bytes);
+  const pageLabel = layout.pageLabel ?? ((index: number) => format === 'pptx' ? `슬라이드 ${index + 1}` : `문서 ${index + 1}쪽`);
+  const canvas = document.createElement('canvas');
+  const pageRules: string[] = [];
+  const pageStyles: string[] = [];
+  const pageClasses = new Map<string, string>();
+  const pages: string[] = [];
+  const officePages: OfficePrintPage[] = [];
+  let dataChars = 0;
+  let pageIndices: number[];
+  const renderLabel = (index: number) => escapeHtml(pageLabel(index));
+  try {
+    pageIndices = selectPrintPageIndices(pageRange, layout.count);
+    for (const [position, index] of pageIndices.entries()) {
+      signal?.throwIfAborted();
+      const authored = layout.pageSize(index);
+      const { widthPt, heightPt } = fit ? fittedPageSize(fit) : authored;
+      const ratio = authored.widthPt / authored.heightPt;
+      const imageWidth = Math.floor(Math.min(authored.widthPt * (200 / 72), 3000, 3000 * ratio, Math.sqrt(MAX_OFFICE_PRINT_PIXELS * ratio)));
+      if (!Number.isFinite(imageWidth) || imageWidth < 1 || !Number.isFinite(ratio) || ratio <= 0) {
+        throw new Error('Invalid print page size');
+      }
+      const margin = fit ? fit.marginMm * 72 / 25.4 : 0;
+      const contentWidth = fit
+        ? Math.min(widthPt - margin * 2, (heightPt - margin * 2) * ratio) * Math.min(100, fit.scalePercent) / 100
+        : widthPt;
+      const contentHeight = contentWidth / ratio;
+      let markup = layout.svg?.(index);
+      let dataUrl: string | undefined;
+      let textRuns: PrintTextRun[] | undefined;
+      // Hangul uses vector text in the browser and a positioned text layer in the fixed PDF.
+      if (!markup || '__TAURI_INTERNALS__' in window || format === 'hwp' || format === 'hwpx') {
+        await layout.render(canvas, index, imageWidth, 1);
+        signal?.throwIfAborted();
+        dataUrl = canvas.toDataURL('image/png');
+        if (!dataUrl.startsWith('data:image/png;')) throw new Error('Invalid print image');
+        if (layout.textRuns && (format !== 'pdf' || fit)) {
+          const factor = contentWidth / authored.widthPt;
+          const left = (widthPt - contentWidth) / 2;
+          const top = (heightPt - contentHeight) / 2;
+          textRuns = (await layout.textRuns(index)).map(({ text, x, y, width, height, angle }) => ({
+            text, x: left + x * factor, y: top + y * factor, width: width * factor, height: height * factor, angle,
+          }));
+          dataChars += textRuns.reduce((total, run) => total + run.text.length + 80, 0);
+        }
+      }
+      dataChars += (markup?.length ?? 0) + (dataUrl?.length ?? 0);
+      if (dataChars > MAX_OFFICE_PRINT_DATA_CHARS) throw new Error('Print image limit exceeded');
+      markup ??= `<img src="${dataUrl}" alt="${renderLabel(index)}" />`;
+      const size = `${widthPt}pt ${heightPt}pt`;
+      let pageClass = pageClasses.get(size);
+      if (!pageClass) {
+        pageClass = `office-size-${pageClasses.size + 1}`;
+        pageClasses.set(size, pageClass);
+        pageRules.push(`@page ${pageClass} { size: ${size}; margin: 0; }`);
+        pageStyles.push(`.${pageClass} { page: ${pageClass}; width: ${widthPt}pt; aspect-ratio: ${widthPt} / ${heightPt}; }`);
+      }
+      if (dataUrl) officePages.push({ dataUrl, widthPt, heightPt, imageWidthPt: contentWidth, imageHeightPt: contentHeight, textRuns });
+      const formatClass = layout.svg ? 'hangul-print-page' : `${format}-print-page`;
+      const style = fit ? ` style="width:${100 * contentWidth / widthPt}%;height:${100 * contentHeight / heightPt}%"` : '';
+      const content = layout.svg || fit ? `<div class="fixed-print-content"${style}>${markup}</div>` : markup;
+      pages.push(`<section class="office-print-page ${formatClass} ${pageClass}" data-page-number="${index + 1}" aria-label="${renderLabel(index)}">${content}</section>`);
+      // Let the modal close or switch sources between rendered pages.
+      if (position + 1 < pageIndices.length) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+    if (!pages.length) throw new Error('No Office pages to print');
+  } finally {
+    layout.destroy();
+    canvas.width = canvas.height = 0;
+  }
+
+  const html = `<!doctype html>
+<html lang="ko"><head><meta charset="UTF-8" />${printCsp}<title>${escapeHtml(name)}</title><style>
+  @page { size: ${pageClasses.keys().next().value}; margin: 0; }
+  ${pageRules.join('\n  ')}
+  ${pageStyles.join('\n  ')}
+  body { margin: 0; }
+  .office-print-page { margin: 0 auto; display: grid; place-items: center; overflow: hidden; }
+  .fixed-print-content { width: 100%; height: 100%; min-width: 0; min-height: 0; }
+  .office-print-page img, .fixed-print-content > svg { display: block; width: 100%; height: 100%; }
+  @media screen {
+    body { padding: 12px; background: #e4e4e7; }
+    .office-print-page { max-width: 100%; margin-bottom: 12px; background: white; }
+  }
+  @media print {
+    .office-print-page { break-inside: avoid; break-after: page; print-color-adjust: exact; }
+    .office-print-page:last-child { break-after: auto; }
+  }
+</style></head><body>${pages.join('\n')}</body></html>`;
+  const pdfBytes = format === 'pdf' && !fit
+    ? pageIndices.length === layout.count ? bytes : await selectPdfPages(bytes, pageIndices)
+    : undefined;
+  return { html, officePages, pdfBytes, pageIndices, pageCount: layout.count };
+}
+
+/** Builds the same payload for the preview iframe and the system print dialog. */
+export async function buildPrintPreview(
+  doc: OpenDocument,
+  partialSettings?: Partial<PrintSettings>,
+  signal?: AbortSignal,
+): Promise<PrintPreview> {
+  signal?.throwIfAborted();
+  const settings = { ...getDefaultPrintSettings(doc), ...partialSettings };
+  const original = settings.officeSource === 'original' ? getOriginalPrintSource(doc) : undefined;
+  if (doc.payload.kind === 'pdf' && typeof window !== 'undefined') {
+    const { serializePdf } = await import('../formats/pdf');
+    const data = doc.payload.data;
+    const bytes = original?.bytes ?? (doc.dirty ? await serializePdf(data) : data.savedPrintBytes ?? data.sourceBytes);
+    return buildOriginalOfficePrintPreview(doc.name, { format: 'pdf', bytes }, false, signal, original ? undefined : settings, settings.pageRange);
+  }
+  if (original && typeof window !== 'undefined') {
+    try {
+      return await buildOriginalOfficePrintPreview(doc.name, original, settings.spreadsheetScope === 'all', signal, undefined, settings.pageRange);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof PrintPageRangeError) throw error;
+      return { ...await buildEditorPrintPreview(doc, settings, signal), originalOfficeFallback: true };
+    }
+  }
+  return buildEditorPrintPreview(doc, settings, signal);
+}
+
+export async function buildMacHtmlPrintPreview(
+  name: string, bytes: Uint8Array, pageRange: string | undefined, signal?: AbortSignal,
+): Promise<PrintPreview> {
+  return buildOriginalOfficePrintPreview(name, { format: 'pdf', bytes }, false, signal, undefined, pageRange);
+}
+
+let macPrintQueue = Promise.resolve();
+
+export function paginateMacPrintHtml(html: string, settings: PrintSettings, signal?: AbortSignal): Promise<Uint8Array> {
+  const next = macPrintQueue.then(async () => {
+    signal?.throwIfAborted();
+    const { invoke } = await import('@tauri-apps/api/core');
+    signal?.throwIfAborted();
+    // AppKit's implicit Korean fallback can embed a private CFF without a usable
+    // Unicode map for PDF.js. Select the system's public TrueType Korean face.
+    const nativeHtml = html.replace('</head>', `<style>
+      body { font-family: Arial, AppleGothic, sans-serif; }
+      pre, code { font-family: Menlo, AppleGothic, monospace; }
+    </style></head>`);
+    const bytes = await invoke<ArrayBuffer>('render_print_html_pdf', {
+      html: nativeHtml, ...fittedPageSize(settings), marginPt: settings.marginMm * 72 / 25.4,
+    });
+    return new Uint8Array(bytes);
+  });
+  // A settings change cancels queued jobs; it does not interrupt an active AppKit operation.
+  macPrintQueue = next.then(() => {}, () => {});
+  return next;
+}
+
 export async function buildPrintableHtmlAsync(
   doc: OpenDocument,
   partialSettings?: Partial<PrintSettings>,
 ): Promise<string> {
-  if (doc.payload.kind !== 'pdf') {
-    return buildPrintableHtml(doc, partialSettings);
+  return (await buildPrintPreview(doc, partialSettings)).html;
+}
+
+async function buildEditorPrintPreview(doc: OpenDocument, settings: PrintSettings, signal?: AbortSignal): Promise<PrintPreview> {
+  signal?.throwIfAborted();
+  if (doc.payload.kind === 'rich' && (doc.format === 'hwpx' || doc.format === 'hwp') && typeof window !== 'undefined') {
+    try {
+      const data = doc.payload.data;
+      const { serializeHwpx } = await import('../formats/hwpx');
+      const bytes = await serializeHwpx(data.html, {
+        headerText: data.headerText,
+        footerText: data.footerText,
+        originalBytes: data.originalFormat === 'hwpx' ? data.originalBytes : undefined,
+      });
+      return await buildOriginalOfficePrintPreview(doc.name, { format: 'hwpx', bytes }, false, signal, settings, settings.pageRange);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof PrintPageRangeError) throw error;
+    }
   }
-  const s: PrintSettings = { ...getDefaultPrintSettings(doc), ...partialSettings };
-  const pages = await renderPdfPagesToDataUrls(doc.payload.data, 2.0);
-  const body = pages
-    .map(
-      (p, idx) =>
-        `<section class="pdf-page"><img src="${p.dataUrl}" alt="${escapeHtml(doc.name)} page ${idx + 1}" /></section>`,
-    )
-    .join('\n');
-  return wrapHtmlDocument(doc.name, body || '<p>(빈 PDF)</p>', s, { pdfFullBleed: true });
+  return { html: buildPrintableHtml(doc, settings) };
 }
 
 /**
@@ -297,25 +535,15 @@ export function printHtmlViaIframe(html: string): void {
   iframe.style.width = '0';
   iframe.style.height = '0';
   iframe.style.border = '0';
+  iframe.addEventListener('load', () => {
+    const content = iframe.contentWindow;
+    if (!content) { iframe.remove(); return; }
+    content.addEventListener('afterprint', () => iframe.remove(), { once: true });
+    content.focus();
+    content.print();
+  }, { once: true });
+  iframe.srcdoc = html;
   document.body.appendChild(iframe);
-
-  const frameDoc = iframe.contentWindow?.document;
-  if (!frameDoc || !iframe.contentWindow) {
-    document.body.removeChild(iframe);
-    return;
-  }
-
-  frameDoc.open();
-  frameDoc.write(html);
-  frameDoc.close();
-
-  setTimeout(() => {
-    iframe.contentWindow?.focus();
-    iframe.contentWindow?.print();
-    setTimeout(() => {
-      if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
-    }, 1000);
-  }, 150);
 }
 
 /**

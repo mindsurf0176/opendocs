@@ -203,7 +203,7 @@ function renderSectionRecordsToHtml(records: HwpRecord[]): string[] {
  */
 export function parseLegacyHwp(bytes: Uint8Array): RichDocumentModel {
   const warnings: string[] = [
-    '구형 바이너리 .hwp 파일입니다. 편집 후 표준 .hwpx 또는 .docx 포맷으로 저장할 수 있습니다.',
+    '구형 바이너리 .hwp 파일입니다. 원본 양식으로 열람하며, 텍스트 편집 후 표준 .hwpx 또는 .docx 포맷으로 저장할 수 있습니다.',
   ];
 
   const cfb = CFB.read(bytes, { type: 'array' });
@@ -311,5 +311,6 @@ export function parseLegacyHwp(bytes: Uint8Array): RichDocumentModel {
     html: htmlBlocks.join('\n') || '<p></p>',
     warnings,
     originalFormat: 'hwp',
+    originalBytes: new Uint8Array(bytes),
   };
 }

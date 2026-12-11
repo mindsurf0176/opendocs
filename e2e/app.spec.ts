@@ -48,6 +48,7 @@ test('opens Print Preview modal, updates orientation, keeps single-line CTA, and
   await expect(modal).toBeVisible();
 
   const iframe = modal.locator('iframe[title="인쇄 미리보기"]');
+  await modal.getByLabel('인쇄 기준').selectOption('editor');
   await expect(iframe).toHaveAttribute('srcdoc', /2026년 4분기 프로젝트 보고서/);
 
   await modal.getByRole('button', { name: '가로', exact: true }).click();
@@ -244,7 +245,11 @@ test('supports mobile viewport quick-action bar without horizontal overflow', as
   );
   expect(hasOverflow).toBe(false);
 
-  await page.getByRole('button', { name: /Word 문서/i }).click();
+  const home = page.getByTestId('mobile-document-home');
+  await expect(home.getByRole('heading', { name: '최근 문서' })).toBeVisible();
+  await expect(home.getByRole('button', { name: 'Word 문서' })).not.toBeVisible();
+  await home.getByText('샘플 문서 열기').click();
+  await home.getByRole('button', { name: 'Word 문서' }).click();
 
   const bottomBar = page.getByTestId('mobile-bottom-bar');
   await expect(bottomBar).toBeVisible();
@@ -260,6 +265,58 @@ test('supports mobile viewport quick-action bar without horizontal overflow', as
   await expect(findDialog).toBeVisible();
   await findDialog.getByRole('button', { name: '검색 닫기' }).click();
   await expect(findDialog).toBeHidden();
+
+  expect(errors).toEqual([]);
+});
+
+test('renders Hangul HWPX original layout via @rhwp/core, toggles edit mode, prints SVG, and fits mobile viewport', async ({
+  page,
+}) => {
+  const errors = await waitForOpenDocsReady(page);
+  await page.evaluate(async () => {
+    await (window as unknown as { __OPENDOCS_AGENT__: { openSample: (k: string) => Promise<void> } }).__OPENDOCS_AGENT__.openSample('hwpx');
+  });
+
+  const layoutBtn = page.getByTestId('hangul-mode-layout');
+  const editBtn = page.getByTestId('hangul-mode-edit');
+  await expect(layoutBtn).toHaveClass(/active/);
+
+  const layoutPage = page.getByTestId('hangul-layout-page').first();
+  await expect(layoutPage).toBeVisible();
+  const svgText = layoutPage.locator('svg text').first();
+  await expect(svgText).toBeVisible();
+  const box = await layoutPage.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.width).toBeGreaterThan(200);
+  expect(box!.height).toBeGreaterThan(200);
+
+  // Toggle to TipTap editing mode, type text, then return to Hangul layout preview
+  await editBtn.click();
+  const proseMirror = page.locator('.rich-editor-content .ProseMirror');
+  await expect(proseMirror).toBeVisible();
+  await proseMirror.click();
+  await page.keyboard.type(' 레이아웃 확인');
+
+  await layoutBtn.click();
+  await expect(page.getByTestId('hangul-engine-badge')).toContainText('편집 미리보기');
+  await expect(page.getByTestId('hangul-layout-page').first().locator('svg text').first()).toBeVisible();
+
+  // Print preview should embed rendered @rhwp/core SVG pages
+  await page.getByTestId('print-modal-btn').click();
+  const printModal = page.getByTestId('print-modal');
+  await expect(printModal).toBeVisible();
+  const printIframe = printModal.locator('iframe[title="인쇄 미리보기"]');
+  await expect(printIframe).toHaveAttribute('srcdoc', /<svg\b/);
+  await printModal.getByRole('button', { name: '인쇄 창 닫기' }).click();
+  await expect(printModal).toBeHidden();
+
+  // Check mobile viewport (390x844) fit without horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(layoutPage).toBeVisible();
+  const hasOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(hasOverflow).toBe(false);
 
   expect(errors).toEqual([]);
 });
