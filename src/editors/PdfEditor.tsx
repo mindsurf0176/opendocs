@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { usePinchZoom } from '../hooks/usePinchZoom';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument } from 'pdf-lib';
@@ -80,7 +81,15 @@ export function PdfEditor({
   const sigDrawingRef = useRef(false);
   const mergeInputRef = useRef<HTMLInputElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
-  const pinchRef = useRef<{ dist: number; startZoom: number } | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  usePinchZoom({
+    scrollerRef,
+    contentRef,
+    currentZoom: zoom,
+    minZoom: 0.5,
+    maxZoom: 2.0,
+    onCommitZoom: setZoom,
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -545,42 +554,10 @@ export function PdfEditor({
         {/* Scrollable PDF Pages */}
         <div
           ref={scrollerRef}
-          onTouchStart={(e) => {
-            if (e.touches.length === 2) {
-              pinchRef.current = {
-                dist: Math.hypot(
-                  e.touches[0].clientX - e.touches[1].clientX,
-                  e.touches[0].clientY - e.touches[1].clientY,
-                ),
-                startZoom: zoom,
-              };
-            }
-          }}
-          onTouchMove={(e) => {
-            if (e.touches.length === 2 && pinchRef.current && pinchRef.current.dist > 0) {
-              const dist = Math.hypot(
-                e.touches[0].clientX - e.touches[1].clientX,
-                e.touches[0].clientY - e.touches[1].clientY,
-              );
-              const next = Math.max(
-                0.5,
-                Math.min(
-                  2.0,
-                  Math.round((pinchRef.current.startZoom * (dist / pinchRef.current.dist)) * 100) /
-                    100,
-                ),
-              );
-              setZoom(next);
-            }
-          }}
-          onTouchEnd={(e) => {
-            if (e.touches.length < 2) pinchRef.current = null;
-          }}
-          onTouchCancel={() => {
-            pinchRef.current = null;
-          }}
-          className="flex-1 min-h-0 overflow-auto p-4 sm:p-8 flex flex-col items-center gap-6"
+          style={{ touchAction: 'pan-x pan-y' }}
+          className="flex-1 min-h-0 overflow-auto p-4 sm:p-8"
         >
+          <div ref={contentRef} className="flex flex-col items-center gap-6 w-max min-w-full">
           {model.pages.map((pageItem, idx) => (
             <div key={pageItem.id} onClick={() => setActivePageId(pageItem.id)}>
               <PdfPageView
@@ -637,6 +614,7 @@ export function PdfEditor({
               />
             </div>
           ))}
+          </div>
         </div>
       </div>
       {/* Signature & Stamp Modal */}

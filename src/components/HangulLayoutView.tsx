@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useElementSize } from '../hooks/useElementSize';
+import { usePinchZoom } from '../hooks/usePinchZoom';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -36,8 +37,8 @@ export function HangulLayoutView({
   onSwitchToEdit,
 }: HangulLayoutViewProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-  const pinchRef = useRef<{ dist: number; startScale: number } | null>(null);
   const onPagesTextReadyRef = useRef(onPagesTextReady);
   onPagesTextReadyRef.current = onPagesTextReady;
 
@@ -114,6 +115,15 @@ export function HangulLayoutView({
     () => computePageScale(pages[0]?.width ?? DEFAULT_PAGE_WIDTH),
     [computePageScale, pages],
   );
+
+  usePinchZoom({
+    scrollerRef,
+    contentRef,
+    currentZoom: primaryScale,
+    minZoom: MIN_SCALE,
+    maxZoom: MAX_SCALE,
+    onCommitZoom: (next) => setZoomMode(next),
+  });
 
   const jumpToPage = useCallback((idx: number) => {
     const clamped = Math.max(0, idx);
@@ -241,42 +251,10 @@ export function HangulLayoutView({
       {/* Scrollable Rendered Pages */}
       <div
         ref={scrollerRef}
-        onTouchStart={(e) => {
-          if (e.touches.length === 2) {
-            pinchRef.current = {
-              dist: Math.hypot(
-                e.touches[0].clientX - e.touches[1].clientX,
-                e.touches[0].clientY - e.touches[1].clientY,
-              ),
-              startScale: primaryScale,
-            };
-          }
-        }}
-        onTouchMove={(e) => {
-          if (e.touches.length === 2 && pinchRef.current && pinchRef.current.dist > 0) {
-            const dist = Math.hypot(
-              e.touches[0].clientX - e.touches[1].clientX,
-              e.touches[0].clientY - e.touches[1].clientY,
-            );
-            const next = Math.max(
-              MIN_SCALE,
-              Math.min(
-                MAX_SCALE,
-                Math.round(pinchRef.current.startScale * (dist / pinchRef.current.dist) * 100) /
-                  100,
-              ),
-            );
-            setZoomMode(next);
-          }
-        }}
-        onTouchEnd={(e) => {
-          if (e.touches.length < 2) pinchRef.current = null;
-        }}
-        onTouchCancel={() => {
-          pinchRef.current = null;
-        }}
-        className="flex-1 min-h-0 overflow-auto px-3 py-4 sm:px-6 sm:py-6 flex flex-col items-center gap-5"
+        style={{ touchAction: 'pan-x pan-y' }}
+        className="flex-1 min-h-0 overflow-auto px-3 py-4 sm:px-6 sm:py-6"
       >
+        <div ref={contentRef} className="flex flex-col items-center gap-5 w-max min-w-full min-h-full">
         {error ? (
           <div
             role="alert"
@@ -340,6 +318,7 @@ export function HangulLayoutView({
             );
           })
         )}
+        </div>
       </div>
     </div>
   );
