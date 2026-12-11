@@ -61,3 +61,22 @@ productbuild \
 > - **No account or login required**: All features work immediately offline.
 > - **Local file access**: Uses the native system file picker (`UIDocumentPickerViewController` / `NSOpenPanel`) only for files selected by the user.
 > - **In-App Purchase (iOS)**: Optional one-time Non-Consumable upgrade (`app.opendocs.editor.pro.lifetime`) unlocks cross-format conversion, PDF signature/page extraction, and batch tools.
+
+
+---
+
+## 5. Windows Microsoft Store (`OpenDocs Desktop`, `$5.99`)
+- **CI Packaging**: Run **GitHub Actions → `Store Builds (Windows MSIX & Android AAB)`** (`workflow_dispatch`) with your Partner Center `Identity Name`, `Publisher` (`CN=...`), and 4-part `version` (`0.1.0.0`).
+- **Output**: Downloads `OpenDocs-Desktop.msix` packaged from `src-tauri/msix/AppxManifest.xml` via `MakeAppx.exe` (no local Windows machine or separate EV/OV code-signing certificate needed for Store submission; Microsoft signs on ingestion).
+- **Partner Center**: Create app `OpenDocs Desktop`, price `$5.99`, upload `OpenDocs-Desktop.msix`, link `PRIVACY.md`, and submit.
+
+---
+
+## 6. Android Google Play (`OpenDocs`, Free + `$5.99` Pro)
+- **Native Billing Bridge**: `src-tauri/gen/android/app/src/main/java/app/opendocs/editor/PlayBillingBridge.kt` (`billing-ktx:7.1.1`) connects `window.OpenDocsAndroidBilling` to `src/platform/mobileBillingBridge.ts`.
+- **In-App Product ID**: Create one-time Managed / In-App Product `app.opendocs.editor.pro.lifetime` (`$5.99`) in Google Play Console.
+- **Build `.aab`**:
+  ```bash
+  VITE_OPENDOCS_EDITION=mobile-store pnpm tauri android build --aab
+  ```
+  (Also available via **GitHub Actions → `Store Builds (Windows MSIX & Android AAB)`**.)

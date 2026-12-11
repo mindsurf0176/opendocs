@@ -125,4 +125,72 @@ describe('Open Core mobile Pro entitlement state machine', () => {
     expect(synced.state.isUnlocked).toBe(false);
     expect(synced.state.adsEnabled).toBe(false);
   });
+
+  it('routes Android mobile-store billing calls through OpenDocsAndroidBilling when available', async () => {
+    const g = globalThis as unknown as { window?: Record<string, unknown> };
+    const hadWindow = 'window' in globalThis;
+    const win: Record<string, unknown> = g.window ?? {};
+    if (!hadWindow) {
+      g.window = win;
+    }
+
+    win.OpenDocsAndroidBilling = {
+      getProductInfo(callbackId: string, productId: string) {
+        const resolve = win.__OPENDOCS_ANDROID_BILLING_RESOLVE__ as
+          | ((id: string, json: string) => void)
+          | undefined;
+        resolve?.(
+          callbackId,
+          JSON.stringify({
+            available: true,
+            displayPrice: '$5.99',
+            title: `${productId} Pro`,
+          }),
+        );
+      },
+      checkEntitlement(callbackId: string) {
+        const resolve = win.__OPENDOCS_ANDROID_BILLING_RESOLVE__ as
+          | ((id: string, json: string) => void)
+          | undefined;
+        resolve?.(callbackId, JSON.stringify({ unlocked: true }));
+      },
+      purchasePro(callbackId: string) {
+        const resolve = win.__OPENDOCS_ANDROID_BILLING_RESOLVE__ as
+          | ((id: string, json: string) => void)
+          | undefined;
+        resolve?.(callbackId, JSON.stringify({ unlocked: true }));
+      },
+      restorePurchases(callbackId: string) {
+        const resolve = win.__OPENDOCS_ANDROID_BILLING_RESOLVE__ as
+          | ((id: string, json: string) => void)
+          | undefined;
+        resolve?.(callbackId, JSON.stringify({ unlocked: false, message: '내역 없음' }));
+      },
+    };
+
+    try {
+      const adapter = createTauriMobileBillingAdapter();
+      await expect(adapter.getProductInfo?.()).resolves.toEqual({
+        available: true,
+        displayPrice: '$5.99',
+        title: `${OPENDOCS_PRO_PRODUCT_ID} Pro`,
+      });
+      await expect(adapter.checkEntitlement()).resolves.toBe(true);
+      await expect(adapter.purchasePro()).resolves.toEqual({
+        unlocked: true,
+        cancelled: undefined,
+        message: undefined,
+      });
+      await expect(adapter.restorePurchases()).resolves.toEqual({
+        unlocked: false,
+        message: '내역 없음',
+      });
+    } finally {
+      delete win.OpenDocsAndroidBilling;
+      delete win.__OPENDOCS_ANDROID_BILLING_RESOLVE__;
+      if (!hadWindow) {
+        delete g.window;
+      }
+    }
+  });
 });

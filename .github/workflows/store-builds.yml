@@ -1,0 +1,95 @@
+name: Store Builds (Windows MSIX & Android AAB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      msstore_identity_name:
+        description: 'Microsoft Store Package/Identity/Name (from Partner Center)'
+        required: false
+        default: 'NeuralLab.OpenDocsDesktop'
+      msstore_publisher:
+        description: 'Microsoft Store Package/Identity/Publisher (CN=... from Partner Center)'
+        required: false
+        default: 'CN=00000000-0000-0000-0000-000000000000'
+      version:
+        description: '4-part MSIX version (e.g. 0.1.0.0)'
+        required: false
+        default: '0.1.0.0'
+
+jobs:
+  build-windows-msix:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+      - name: Build Tauri Windows binary
+        run: pnpm tauri build --no-bundle
+      - name: Stage and package MSIX
+        shell: pwsh
+        run: |
+          $stage = "msix-stage"
+          New-Item -ItemType Directory -Force -Path "$stage\Assets" | Out-Null
+          Copy-Item "src-tauri\target\release\opendocs.exe" "$stage\opendocs.exe"
+          Copy-Item "src-tauri\icons\StoreLogo.png" "$stage\Assets\StoreLogo.png"
+          Copy-Item "src-tauri\icons\Square150x150Logo.png" "$stage\Assets\Square150x150Logo.png"
+          Copy-Item "src-tauri\icons\Square44x44Logo.png" "$stage\Assets\Square44x44Logo.png"
+          $manifest = Get-Content "src-tauri\msix\AppxManifest.xml" -Raw
+          $manifest = $manifest.Replace("__MSSTORE_IDENTITY_NAME__", "${{ inputs.msstore_identity_name }}")
+          $manifest = $manifest.Replace("__MSSTORE_PUBLISHER__", "${{ inputs.msstore_publisher }}")
+          $manifest = $manifest.Replace('Version="0.1.0.0"', 'Version="${{ inputs.version }}"')
+          Set-Content -Path "$stage\AppxManifest.xml" -Value $manifest -Encoding UTF8
+          $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" | Select-Object -Last 1 -ExpandProperty FullName
+          if (-not $makeappx) { throw "makeappx.exe not found" }
+          & $makeappx pack /d $stage /p "OpenDocs-Desktop.msix" /o
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-msstore-msix
+          path: OpenDocs-Desktop.msix
+
+  build-android-aab:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: pnpm install --frozen-lockfile
+      - name: Build Android App Bundle (mobile-store)
+        env:
+          VITE_OPENDOCS_EDITION: mobile-store
+        run: |
+          sdkmanager "platforms;android-37" "build-tools;35.0.0" "ndk;27.2.12479018" || true
+          pnpm tauri android init --ci
+          cp src-tauri/android-billing/*.kt src-tauri/gen/android/app/src/main/java/app/opendocs/editor/
+          node -e 'const fs=require("fs"),p="src-tauri/gen/android/app/build.gradle.kts";let s=fs.readFileSync(p,"utf8");if(!s.includes("billing-ktx"))s=s.replace("dependencies {","dependencies {\n    implementation(\"com.android.billingclient:billing-ktx:7.1.1\")");fs.writeFileSync(p,s);'
+          pnpm tauri android build --aab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-google-play-aab
+          path: src-tauri/gen/android/app/build/outputs/bundle/**/*.aab
