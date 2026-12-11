@@ -51,9 +51,7 @@ import {
 } from './platform/storage';
 import {
   isProFeatureAllowed,
-  purchaseMobilePro,
   resolveEntitlementState,
-  restoreMobilePro,
   syncMobileProEntitlement,
   type ProEntitlementState,
 } from './platform/pro';
@@ -63,6 +61,7 @@ import { WelcomeView } from './components/WelcomeView';
 import { AgentDrawer } from './components/AgentDrawer';
 import { ConvertMenu } from './components/ConvertMenu';
 import { PrintModal } from './components/PrintModal';
+import { LicenseModal, ProModal } from './components/AppModals';
 import {
   applyPatchOps,
   diffDocuments,
@@ -1204,47 +1203,7 @@ export function App() {
       )}
 
       {/* Third-Party Open Source Licenses Modal */}
-      {licenseOpen && (
-        <div
-          role="dialog"
-          aria-label="오픈소스 라이선스 고지"
-          className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4"
-          onClick={() => setLicenseOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl p-5 space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold">오픈소스 라이선스 고지</h2>
-              <button
-                type="button"
-                onClick={() => setLicenseOpen(false)}
-                className="toolbar-icon-btn"
-                aria-label="닫기"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              OpenDocs는 허용적 오픈소스 라이선스(MIT, Apache-2.0, ISC, Zlib) 패키지들로 구성되어
-              있으며 강한 카피레프트(GPL/AGPL) 의존성을 포함하지 않습니다. 전체 목록은 저장소 루트의{' '}
-              <code className="font-mono">THIRD-PARTY-LICENSES.md</code>에서 확인할 수 있습니다.
-            </p>
-            <ul className="text-xs text-[var(--text-primary)] space-y-1 font-mono bg-[var(--surface-muted)] p-3 rounded-md border border-[var(--border)] max-h-56 overflow-y-auto">
-              <li>React, TipTap, CodeMirror 6, marked — MIT</li>
-              <li>@rhwp/core — MIT (HWP/HWPX 원본 양식)</li>
-              <li>@silurus/ooxml — MIT (DOCX/XLSX/PPTX 원본 양식)</li>
-              <li>docx, exceljs, pptxgenjs, pdf-lib, @pdf-lib/fontkit — MIT</li>
-              <li>pdfjs-dist, cfb — Apache-2.0</li>
-              <li>jszip — MIT (dual MIT / GPL-3.0)</li>
-              <li>pako — MIT / Zlib</li>
-              <li>lucide-react — ISC</li>
-              <li>Tauri v2 & plugins — MIT / Apache-2.0</li>
-            </ul>
-          </div>
-        </div>
-      )}
+      {licenseOpen && <LicenseModal onClose={() => setLicenseOpen(false)} />}
 
       {/* Drag Overlay */}
       {draggingOver && (
@@ -1262,63 +1221,12 @@ export function App() {
 
       {/* Mobile Store Pro Unlock Modal (hidden in open-source builds) */}
       {proModalOpen && entitlement.edition !== 'open-source' && (
-        <div
-          role="dialog"
-          data-testid="mobile-pro-modal"
-          aria-label="OpenDocs Pro 무광고 업그레이드"
-          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
-          onClick={() => setProModalOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[var(--accent)]" />
-                <h2 className="text-sm font-semibold">OpenDocs Pro (무광고 · 1회 구매)</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setProModalOpen(false)}
-                className="toolbar-icon-btn"
-                aria-label="닫기"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              OpenDocs는 광고와 추적 없이 완전 오프라인으로 동작합니다. 일회성 Pro 잠금 해제로
-              교차 포맷 변환, PDF 서명/페이지 추출, 일괄 도구를 영구 이용할 수 있습니다.
-            </p>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await restoreMobilePro();
-                  setEntitlement(res.state);
-                  if (res.message) notify(res.state.isUnlocked ? 'ok' : 'error', res.message);
-                }}
-                className="toolbar-btn"
-              >
-                구매 복원
-              </button>
-              <button
-                type="button"
-                disabled={entitlement.isUnlocked}
-                onClick={async () => {
-                  const res = await purchaseMobilePro();
-                  setEntitlement(res.state);
-                  if (res.message) notify(res.state.isUnlocked ? 'ok' : 'error', res.message);
-                  if (res.state.isUnlocked) setProModalOpen(false);
-                }}
-                className="px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--accent)] text-white disabled:opacity-50"
-              >
-                {entitlement.isUnlocked ? 'Pro 활성화됨' : 'Pro 잠금 해제'}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ProModal
+          entitlement={entitlement}
+          onUpdateEntitlement={setEntitlement}
+          onNotify={notify}
+          onClose={() => setProModalOpen(false)}
+        />
       )}
 
       {/* Toast Notification */}

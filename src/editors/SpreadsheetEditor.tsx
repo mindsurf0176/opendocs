@@ -659,7 +659,7 @@ export function SpreadsheetEditor({
       updateSheet(
         (s) => ({
           ...s,
-          colWidths: { ...(s.colWidths ?? {}), [resizeRef.current!.col]: Math.round(nextW) },
+          colWidths: { ...s.colWidths, [resizeRef.current!.col]: Math.round(nextW) },
         }),
         false,
       );

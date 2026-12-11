@@ -68,7 +68,8 @@ function parseRegion(raw: string, fields: XlsxPageFields): Record<Side, Run[][]>
       if (end < 0) break;
       const font = source.slice(i + 1, end);
       const comma = font.lastIndexOf(',');
-      const family = (comma < 0 ? font : font.slice(0, comma)).trim().replace(/["\\\u0000-\u001f]/g, '');
+      const rawFamily = (comma < 0 ? font : font.slice(0, comma)).trim();
+      const family = Array.from(rawFamily).filter((ch) => ch !== '"' && ch !== '\\' && ch.charCodeAt(0) >= 0x20).join('');
       const face = comma < 0 ? '' : font.slice(comma + 1);
       if (family) style.family = family === '-' ? 'Arial' : family;
       if (face) { style.bold = /bold|heavy/i.test(face); style.italic = /italic|oblique/i.test(face); }

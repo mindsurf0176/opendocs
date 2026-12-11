@@ -63,7 +63,7 @@ export function parseRangeRef(range: string): SheetMerge | null {
 export function formatCellDisplay(evaluated: string, numFmt?: CellNumberFormat): string {
   if (!numFmt || numFmt === 'general' || evaluated === '') return evaluated;
   const trimmed = evaluated.trim();
-  if (!trimmed || /^#/.test(trimmed)) return evaluated;
+  if (!trimmed || trimmed.startsWith('#')) return evaluated;
   const n = Number(trimmed);
   if (Number.isNaN(n) || !Number.isFinite(n)) return evaluated;
   if (numFmt === 'number') {

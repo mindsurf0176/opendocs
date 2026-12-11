@@ -16,6 +16,11 @@ import {
 } from '../engine';
 import { handleMcpRequest } from '../mcpServer';
 
+function mcpResult<T>(res: { result?: unknown } | null | undefined): T {
+  expect(res?.result).toBeDefined();
+  return res!.result as T;
+}
+
 describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
   it('inspects, reads, searches, patches, diffs, and validates HWPX documents', async () => {
     const doc = await createSampleDocument('hwpx');
@@ -113,10 +118,10 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
       await writeFile(hwpxPath, bytes);
 
       const initRes = await handleMcpRequest({ id: 1, method: 'initialize' });
-      expect((initRes?.result as { serverInfo: { name: string } }).serverInfo.name).toBe('opendocs');
+      expect(mcpResult<{ serverInfo: { name: string } }>(initRes).serverInfo.name).toBe('opendocs');
 
       const listRes = await handleMcpRequest({ id: 2, method: 'tools/list' });
-      const tools = (listRes?.result as { tools: Array<{ name: string }> }).tools;
+      const tools = mcpResult<{ tools: Array<{ name: string }> }>(listRes).tools;
       expect(tools.map((t) => t.name)).toContain('opendocs_edit');
 
       const editRes = await handleMcpRequest({
@@ -131,7 +136,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
           },
         },
       });
-      const editText = (editRes?.result as { content: Array<{ text: string }> }).content[0].text;
+      const editText = mcpResult<{ content: Array<{ text: string }> }>(editRes).content[0].text;
       const editJson = JSON.parse(editText);
       expect(editJson.validation.valid).toBe(true);
       expect(editJson.diff.changed).toBe(true);
@@ -145,7 +150,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const convJson = JSON.parse(
-        (convRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(convRes).content[0].text,
       );
       expect(convJson.toFormat).toBe('docx');
 
@@ -158,7 +163,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const diffJson = JSON.parse(
-        (diffRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(diffRes).content[0].text,
       );
       expect(diffJson.changed).toBe(true);
     } finally {
@@ -195,7 +200,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const hEdit = JSON.parse(
-        (hEditRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(hEditRes).content[0].text,
       );
       expect(hEdit.patchMode).toBe('in-place-xml');
       expect(hEdit.backupPath).toContain('.opendocs-history');
@@ -213,7 +218,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         params: { name: 'opendocs_rollback', arguments: { path: hwpxPath } },
       });
       const rbJson = JSON.parse(
-        (rbRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(rbRes).content[0].text,
       );
       expect(rbJson.restoredPath).toBe(hwpxPath);
       const restoredZip = await JSZip.loadAsync(await readFile(hwpxPath));
@@ -243,7 +248,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const dEdit = JSON.parse(
-        (dEditRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(dEditRes).content[0].text,
       );
       expect(dEdit.patchMode).toBe('in-place-xml');
       const afterDocxZip = await JSZip.loadAsync(await readFile(docxPath));
@@ -270,7 +275,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const pEdit = JSON.parse(
-        (pEditRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(pEditRes).content[0].text,
       );
       expect(pEdit.patchMode).toBe('in-place-xml');
     } finally {
@@ -304,7 +309,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         params: { name: 'opendocs_read', arguments: { path: pdfA, page: 1 } },
       });
       const readJson = JSON.parse(
-        (readRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(readRes).content[0].text,
       );
       expect(readJson.content).toContain('Alpha Report');
 
@@ -314,7 +319,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         params: { name: 'opendocs_search', arguments: { path: pdfA, query: 'Alpha' } },
       });
       const searchJson = JSON.parse(
-        (searchRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(searchRes).content[0].text,
       );
       expect(searchJson.count).toBeGreaterThan(0);
 
@@ -331,7 +336,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const koEdit = JSON.parse(
-        (koEditRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(koEditRes).content[0].text,
       );
       expect(koEdit.validation.valid).toBe(true);
 
@@ -342,7 +347,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         params: { name: 'opendocs_read', arguments: { path: pdfA, page: 1 } },
       });
       const readAfterKoJson = JSON.parse(
-        (readAfterKo?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(readAfterKo).content[0].text,
       );
       expect(readAfterKoJson.content).toContain('한글 검토 승인 완료');
 
@@ -356,7 +361,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const mergeJson = JSON.parse(
-        (mergeRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(mergeRes).content[0].text,
       );
       expect(mergeJson.pageCount).toBe(4);
 
@@ -374,7 +379,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         params: { name: 'opendocs_validate', arguments: { path: splitPdf } },
       });
       const splitValJson = JSON.parse(
-        (splitVal?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(splitVal).content[0].text,
       );
       expect(splitValJson.metrics.pdfPages).toBe(2);
 
@@ -477,7 +482,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const okJson = JSON.parse(
-        (okRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(okRes).content[0].text,
       );
       expect(okJson.patchMode).toBe('in-place-xml');
       expect(okJson.warnings).toBeUndefined();
@@ -519,7 +524,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const dryLossy = JSON.parse(
-        (dryLossyRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(dryLossyRes).content[0].text,
       );
       expect(dryLossy.patchMode).toBe('model-rebuild');
       expect(dryLossy.lostFeatures).toEqual(
@@ -540,9 +545,9 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
           },
         },
       });
-      expect((blockedRes?.result as { isError?: boolean }).isError).toBe(true);
+      expect(mcpResult<{ isError?: boolean }>(blockedRes).isError).toBe(true);
       expect(
-        (blockedRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(blockedRes).content[0].text,
       ).toContain('원본 XLSX 서식 손실 방지');
       // Original file on disk must be untouched
       expect(Buffer.compare(Buffer.from(beforeBlockedBytes), await readFile(xlsxPath))).toBe(0);
@@ -559,9 +564,9 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
           },
         },
       });
-      expect((arrayBlockedRes?.result as { isError?: boolean }).isError).toBe(true);
+      expect(mcpResult<{ isError?: boolean }>(arrayBlockedRes).isError).toBe(true);
       expect(
-        (arrayBlockedRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(arrayBlockedRes).content[0].text,
       ).toContain('배열 수식');
 
       // 4. Safe separate outputPath succeeds with explicit warnings and leaves original untouched
@@ -578,7 +583,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const safeOut = JSON.parse(
-        (safeOutRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(safeOutRes).content[0].text,
       );
       expect(safeOut.patchMode).toBe('model-rebuild');
       expect(safeOut.savedPath).toBe(copyOutPath);
@@ -599,7 +604,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         },
       });
       const forceJson = JSON.parse(
-        (forceRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(forceRes).content[0].text,
       );
       expect(forceJson.patchMode).toBe('model-rebuild');
       expect(forceJson.backupPath).toContain('.opendocs-history');
@@ -639,7 +644,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
           params: { name: 'opendocs_edit', arguments: { path: filePath, dryRun: true, ops } },
         });
         const dryJson = JSON.parse(
-          (dryRes?.result as { content: Array<{ text: string }> }).content[0].text,
+          mcpResult<{ content: Array<{ text: string }> }>(dryRes).content[0].text,
         );
         expect(dryJson.patchMode).toBe('model-rebuild');
         expect(dryJson.lostFeatures.length).toBeGreaterThan(0);
@@ -651,9 +656,9 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
           method: 'tools/call',
           params: { name: 'opendocs_edit', arguments: { path: filePath, ops } },
         });
-        expect((blockedRes?.result as { isError?: boolean }).isError).toBe(true);
+        expect(mcpResult<{ isError?: boolean }>(blockedRes).isError).toBe(true);
         expect(
-          (blockedRes?.result as { content: Array<{ text: string }> }).content[0].text,
+          mcpResult<{ content: Array<{ text: string }> }>(blockedRes).content[0].text,
         ).toContain(`원본 ${ext.toUpperCase()} 서식 손실 방지`);
         expect(Buffer.compare(Buffer.from(beforeBytes), await readFile(filePath))).toBe(0);
 
@@ -667,7 +672,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
           },
         });
         const safeJson = JSON.parse(
-          (safeRes?.result as { content: Array<{ text: string }> }).content[0].text,
+          mcpResult<{ content: Array<{ text: string }> }>(safeRes).content[0].text,
         );
         expect(safeJson.savedPath).toBe(copyPath);
         expect(safeJson.warnings.length).toBeGreaterThan(0);
@@ -683,7 +688,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
           },
         });
         const allowJson = JSON.parse(
-          (allowRes?.result as { content: Array<{ text: string }> }).content[0].text,
+          mcpResult<{ content: Array<{ text: string }> }>(allowRes).content[0].text,
         );
         expect(allowJson.backupPath).toContain('.opendocs-history');
         expect(allowJson.warnings.length).toBeGreaterThan(0);
@@ -711,7 +716,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         params: { name: 'opendocs_convert', arguments: { inputPath: mdPath, outputPath: mdPdfPath } },
       });
       const mdToPdfJson = JSON.parse(
-        (mdToPdfRes?.result as { content: Array<{ text: string }> }).content[0].text,
+        mcpResult<{ content: Array<{ text: string }> }>(mdToPdfRes).content[0].text,
       );
       expect(mdToPdfJson.toFormat).toBe('pdf');
 
@@ -722,7 +727,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         params: { name: 'opendocs_convert', arguments: { inputPath: mdPdfPath, outputPath: pdfMdPath } },
       });
       expect(
-        JSON.parse((pdfToMdRes?.result as { content: Array<{ text: string }> }).content[0].text).toFormat,
+        JSON.parse(mcpResult<{ content: Array<{ text: string }> }>(pdfToMdRes).content[0].text).toFormat,
       ).toBe('markdown');
       const extractedMd = await readFile(pdfMdPath, 'utf8');
       expect(extractedMd).toContain('분기 보고서');
@@ -738,7 +743,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         params: { name: 'opendocs_read', arguments: { path: pdfDocxPath } },
       });
       expect(
-        JSON.parse((docxReadRes?.result as { content: Array<{ text: string }> }).content[0].text).content,
+        JSON.parse(mcpResult<{ content: Array<{ text: string }> }>(docxReadRes).content[0].text).content,
       ).toContain('분기 보고서');
 
       // XLSX -> HTML & Markdown

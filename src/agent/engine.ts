@@ -704,7 +704,7 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
         const k = cellKey(ref.row, ref.col);
         sheet.cells[k] = {
           raw: op.value,
-          style: op.style ? { ...(sheet.cells[k]?.style ?? {}), ...op.style } : sheet.cells[k]?.style,
+          style: op.style ? { ...sheet.cells[k]?.style, ...op.style } : sheet.cells[k]?.style,
         };
         sheet.rowCount = Math.max(sheet.rowCount, ref.row + 5);
         sheet.colCount = Math.max(sheet.colCount, ref.col + 3);
