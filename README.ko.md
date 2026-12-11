@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/icon.png" alt="OpenDocs" width="84" height="84" />
+  <img src="docs/assets/banner.svg" alt="OpenDocs" width="100%" />
   <h1>OpenDocs</h1>
   <p><strong>오프라인 통합 문서 워크스페이스 · AI 에이전트 문서 도구 (CLI · MCP · Live Bridge)</strong></p>
   <p>
@@ -20,13 +20,13 @@
 
 ## 스크린샷
 
-| 데스크톱 — 홈 | 데스크톱 — 한글(HWPX) | 데스크톱 — 스프레드시트(XLSX) |
-| :---: | :---: | :---: |
-| <img src="docs/assets/mac-home.png" alt="OpenDocs Desktop 홈" width="280" /> | <img src="docs/assets/mac-hwpx.png" alt="OpenDocs HWPX 편집기" width="280" /> | <img src="docs/assets/mac-xlsx.png" alt="OpenDocs XLSX 편집기" width="280" /> |
-
-| iOS — 홈 | iOS — 한글(HWPX) |
+| 데스크톱 — 홈 | 데스크톱 — 스프레드시트(XLSX) |
 | :---: | :---: |
-| <img src="docs/assets/ios-home.png" alt="OpenDocs iOS 홈" width="200" /> | <img src="docs/assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" width="200" /> |
+| <img src="docs/assets/mac-home.png" alt="OpenDocs Desktop 홈" width="380" /> | <img src="docs/assets/mac-xlsx.png" alt="OpenDocs XLSX 편집기" width="380" /> |
+
+| iOS — 홈 | iOS — 한글(HWPX) | iOS — 스프레드시트(XLSX) |
+| :---: | :---: | :---: |
+| <img src="docs/assets/ios-home.png" alt="OpenDocs iOS 홈" width="200" /> | <img src="docs/assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" width="200" /> | <img src="docs/assets/ios-xlsx.png" alt="OpenDocs iOS XLSX" width="200" /> |
 
 ## 지원 포맷
 - **Word / 한글 문서**: `.docx`, `.hwpx` (KS X 6101 읽기·쓰기), `.hwp` (구형 5.x 바이너리 읽기 → `.hwpx`/`.docx` 저장) — `@rhwp/core` (Rust + WASM, MIT) 기반 `.hwp`/`.hwpx` 원본 양식 보기·인쇄와 텍스트 편집 모드 전환(무손실 국소 XML 패치 연동), 글자 크기·줄 간격, 코드 블록, 가로선, 접이식 문서 목차 패널(DOCX·HWPX 양방향 왕복), 하이퍼링크 팝오버, 이미지 너비 프리셋(25%–100%), A4 페이지 구분 보기 전환, 단어·글자 수(공백 포함/제외)·읽기 시간 상태바

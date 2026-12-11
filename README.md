@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/icon.png" alt="OpenDocs" width="84" height="84" />
+  <img src="docs/assets/banner.svg" alt="OpenDocs" width="100%" />
   <h1>OpenDocs</h1>
   <p><strong>Offline-first universal document workspace &amp; AI-agent document toolkit (CLI · MCP · Live Bridge)</strong></p>
   <p>
@@ -20,13 +20,13 @@ Open, inspect, edit, and save Word (`.docx`), Hangul (`.hwpx`, `.hwp`), Excel (`
 
 ## Screenshots
 
-| Desktop — Workspace | Desktop — Hangul (HWPX) | Desktop — Spreadsheet (XLSX) |
-| :---: | :---: | :---: |
-| <img src="docs/assets/mac-home.png" alt="OpenDocs Desktop Workspace" width="280" /> | <img src="docs/assets/mac-hwpx.png" alt="OpenDocs HWPX Editor" width="280" /> | <img src="docs/assets/mac-xlsx.png" alt="OpenDocs XLSX Editor" width="280" /> |
-
-| iOS — Workspace | iOS — Hangul (HWPX) |
+| Desktop — Workspace | Desktop — Spreadsheet (XLSX) |
 | :---: | :---: |
-| <img src="docs/assets/ios-home.png" alt="OpenDocs iOS Workspace" width="200" /> | <img src="docs/assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" width="200" /> |
+| <img src="docs/assets/mac-home.png" alt="OpenDocs Desktop Workspace" width="380" /> | <img src="docs/assets/mac-xlsx.png" alt="OpenDocs XLSX Editor" width="380" /> |
+
+| iOS — Workspace | iOS — Hangul (HWPX) | iOS — Spreadsheet (XLSX) |
+| :---: | :---: | :---: |
+| <img src="docs/assets/ios-home.png" alt="OpenDocs iOS Workspace" width="200" /> | <img src="docs/assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" width="200" /> | <img src="docs/assets/ios-xlsx.png" alt="OpenDocs iOS XLSX" width="200" /> |
 
 ## Supported Formats
 
