@@ -1,0 +1,45 @@
+{
+  "identifier" : "A1B2C3D4-E5F6-4789-9012-OPENDOCSPRO0",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "5.99",
+      "familyShareable" : true,
+      "internalID" : "6700000001",
+      "localizations" : [
+        {
+          "description" : "Unlock cross-format conversion, PDF signatures & page extraction, and batch tools permanently.",
+          "displayName" : "OpenDocs Pro",
+          "locale" : "en_US"
+        },
+        {
+          "description" : "교차 포맷 변환, PDF 서명·페이지 추출, 일괄 도구를 영구 잠금 해제합니다.",
+          "displayName" : "OpenDocs Pro",
+          "locale" : "ko"
+        }
+      ],
+      "productID" : "app.opendocs.editor.pro.lifetime",
+      "referenceName" : "OpenDocs Pro Lifetime",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_applicationInternalID" : "6700000000",
+    "_developerTeamID" : "74Q37UBA68",
+    "_failTransactionsEnabled" : false,
+    "_locale" : "ko_KR",
+    "_storefront" : "KOR",
+    "_storeKitErrors" : [
+
+    ]
+  },
+  "subscriptionGroups" : [
+
+  ],
+  "version" : {
+    "major" : 4,
+    "minor" : 0
+  }
+}
