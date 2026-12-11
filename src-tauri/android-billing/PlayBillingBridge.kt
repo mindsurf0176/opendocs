@@ -78,8 +78,8 @@ class PlayBillingBridge(
     val params = QueryProductDetailsParams.newBuilder()
       .setProductList(listOf(product))
       .build()
-    billingClient.queryProductDetailsAsync(params) { result, detailsList ->
-      onResult(result, detailsList.firstOrNull())
+    billingClient.queryProductDetailsAsync(params) { result, detailsResult ->
+      onResult(result, detailsResult.productDetailsList.firstOrNull())
     }
   }
 
