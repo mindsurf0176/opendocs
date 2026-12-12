@@ -6,6 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb.svg" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/Tauri-v2-24C8DB.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/MCP-11%20Tools-10b981.svg" alt="MCP 11 Tools" />
+    <img src="https://img.shields.io/badge/Tests-309%20Unit%20%7C%2038%20E2E-16a34a.svg" alt="309 Unit and 38 E2E Tests" />
     <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20Web%20%7C%20CLI-0f172a.svg" alt="Platforms" />
   </p>
   <p>
@@ -61,7 +62,8 @@ XLSX의 **원본 양식**은 `@silurus/ooxml`로 마지막 저장본의 시트, 
   - CLI/MCP는 `warnings`와 유실 위험 요소(`lostFeatures`)를 반환하고, `--out <새파일>`이나 `--allow-lossy-overwrite` 없이 서식 있는 원본을 덮어쓰려 하면 중단합니다.
   - 앱 UI에서도 경고 배너를 띄우고 원본 보호를 위해 `<파일명>-edited.<확장자>` 기본 이름으로 '다른 이름으로 저장'으로 전환합니다.
   - CLI/MCP로 기존 파일을 덮어쓸 때는 `.opendocs-history/`에 자동 백업을 남기며 `rollback`으로 복원할 수 있습니다.
-- **검증 범위**: 자동 단위/통합 회귀 테스트 46건(`formats.test.ts`, `agent.test.ts`, `pro.test.ts`, `rhwpRenderer.test.ts`, `printPageRange.test.ts`) 및 Playwright GUI E2E 테스트 35건(선택 쪽 PDF 저장, 한글 텍스트 추출, XLSX 머리글·바닥글, HWP/HWPX·ODS·PDF·텍스트 계열 인쇄, XLSX 인쇄 영역·용지 맞춤·반복 행·혼합 용지 크기, PPTX 원본 양식 인쇄 미리보기와 PDF 페이지 크기, DOCX 원본 양식 PDF 출력과 혼합 용지 방향, XLSX 차트·테두리·시트 전환과 셀 편집 저장 시 ZIP 항목 보존, DOCX 쪽 나눔·머리글·바닥글·표 음영과 미편집 저장 바이트 보존, 390×844 모바일 뷰포트, Tauri CSP 적용 시 `@silurus/ooxml` PPTX 마스터·차트 렌더링, 미편집 PPTX 바이트 보존, 뷰어 실패 시 편집 복귀, `@rhwp/core` 한글 `.hwpx` 원본 양식 렌더링·편집 전환·SVG 인쇄 미리보기, 문서 간 변환·HWPX/DOCX/PPTX 도형/PDF 서명 왕복·PPTX→PDF 슬라이드 요소 배치·PDF 구조화 HTML·무-eval 산술 파서·인쇄 미리보기·4종 국소 패치 및 덮어쓰기 보호·P2 편집기 4종 UX 동작), ZIP 항목 SHA-256 비교, GenOffice 및 macOS Quick Look 교차 렌더링(실문서 35개 중 34개 CLI 검사 통과, PDF 1개는 `startxref`/`%%EOF` 누락으로 미열림), macOS `.app` 번들 빌드, Android 디버그 APK 빌드(`aarch64`), 로컬 서명 iOS `aarch64` `.xcarchive` 빌드 및 iOS 타깃(`aarch64-apple-ios`, `aarch64-apple-ios-sim`) Rust 크로스 체크를 확인했습니다. Microsoft Office와 한컴오피스에서의 직접 교차 열기, 서명된 `.ipa` 내보내기, 모바일 실기기 결제는 아직 검증하지 않았습니다.
+- **검증 범위**: **15개 파일 309건의 자동 단위·통합 테스트**(`core.test.ts`, `canvas.test.ts`, `sheetSlide.test.ts`, `docAdapter.test.ts`, `sheetAdapter.test.ts`, `slideAdapter.test.ts`, `wysiwygDoc.test.ts`, `wysiwygXlsx.test.ts`, `wysiwygPptx.test.ts`, `formats.test.ts`, `agent.test.ts`, `pro.test.ts`, `rhwpRenderer.test.ts`, `printPageRange.test.ts`, `odsPrintSettings.test.ts`) 및 **38건의 Playwright GUI E2E 테스트**(HWPX/DOCX/XLSX/PPTX 원본 양식 직접 WYSIWYG 편집, 선택 쪽 PDF 저장, 한글 텍스트 추출, XLSX 머리글·바닥글·인쇄 영역·차트 및 바이트 보존 저장, 390×844 모바일 뷰포트, `@rhwp/core` 한글 `.hwpx` 축소 표시·편집 전환, `@silurus/ooxml` CSP 렌더링, 변환·인쇄 미리보기·덮어쓰기 보호·P2 UX 동작), ZIP 항목 SHA-256 비교, GenOffice·macOS Quick Look 교차 렌더링(실문서 35개 중 34개 CLI 검사 통과), macOS `.app` 번들 빌드, Android 릴리스 `.aab` 빌드, iOS `aarch64` `.xcarchive` 실기기 빌드·설치를 확인했습니다. Microsoft Office와 한컴오피스에서의 직접 교차 열기는 아직 검증하지 않았습니다.
+- **통합 Canvas 엔진 (`src/engine/`)**: 단일 좌표계 코어(`layout`, `hitTest`, `commands`, `history`), 한글 IME 프록시 기반 DPR `<canvas>` 문서 렌더러(`UnifiedDocCanvas`), 가시 셀 컬링 시트·벡터 슬라이드 Canvas(`UnifiedSheetCanvas`, `UnifiedSlideCanvas`), `GenOffice`식 `DirtyBlockTracker`, 그리고 `RichDocModel`·`WorkbookModel`·`PresentationModel` 양방향 어댑터/브리지를 포함합니다.
 
 ## 실행 방법
 Node.js 20+와 `pnpm`이 필요합니다.
