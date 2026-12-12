@@ -70,10 +70,7 @@ test('DOCX original view renders page breaks, headers, footers and table shading
   const edit = page.getByTestId('docx-mode-edit');
   const canvas = page.getByTestId('docx-layout-canvas');
   const editor = page.locator('.rich-editor-content .ProseMirror');
-  await expect(editor).toBeVisible();
-  expect(wasmRequests).toHaveLength(0);
-  if (process.env.OPENDOCS_QA_CAPTURES) await page.screenshot({ path: info.outputPath('docx-edit.png') });
-  await layout.click();
+  await expect(layout).toHaveAttribute('aria-pressed', 'true');
   await expect(canvas).toBeVisible();
   await expect(editor).toBeHidden();
   await expect(page.getByTestId('docx-layout-view')).toContainText('1 / 2');
@@ -209,6 +206,7 @@ test('DOCX original print preserves both source pages and their paper size in PD
   await expect(confirm).toBeInViewport();
   await modal.getByRole('button', { name: '인쇄 창 닫기' }).click();
 
+  await page.getByTestId('docx-mode-edit').click();
   const editor = page.locator('.rich-editor-content .ProseMirror');
   await editor.click();
   await page.keyboard.type(' UnprintedChange');

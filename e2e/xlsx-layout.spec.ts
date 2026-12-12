@@ -114,10 +114,7 @@ test('XLSX original view renders workbook styling, chart and sheets while preser
   const edit = page.getByTestId('xlsx-mode-edit');
   const preview = page.getByTestId('xlsx-layout-view');
   const sheet = page.getByTestId('xlsx-layout-sheet');
-  await expect(edit).toHaveAttribute('aria-pressed', 'true');
-  expect(wasm).toHaveLength(0);
-  if (process.env.OPENDOCS_QA_CAPTURES) await page.screenshot({ path: info.outputPath('xlsx-edit.png') });
-  await original.click();
+  await expect(original).toHaveAttribute('aria-pressed', 'true');
   await expect(sheet.locator('canvas').first()).toBeVisible();
   await expect.poll(async () => (await colors(page)).chart).toBeGreaterThan(100);
   expect(wasm).toHaveLength(1);

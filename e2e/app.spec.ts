@@ -17,6 +17,7 @@ test('opens DOCX sample, toggles heading outline, and opens unified Convert menu
   await page.evaluate(async () => {
     await (window as unknown as { __OPENDOCS_AGENT__: { openSample: (k: string) => Promise<void> } }).__OPENDOCS_AGENT__.openSample('docx');
   });
+  await page.getByTestId('docx-mode-edit').click();
 
   await page.getByTestId('rich-outline-toggle').click();
   const outline = page.getByTestId('rich-outline-panel');
@@ -70,6 +71,7 @@ test('applies KRW number formatting, lossy warning banner, and top-row freeze in
   await page.evaluate(async () => {
     await (window as unknown as { __OPENDOCS_AGENT__: { openSample: (k: string) => Promise<void> } }).__OPENDOCS_AGENT__.openSample('xlsx');
   });
+  await page.getByTestId('xlsx-mode-edit').click();
 
   await expect(page.getByTestId('sheet-numfmt-select')).toBeVisible();
   await page.locator('tbody td', { hasText: '120000' }).first().click();
@@ -88,6 +90,7 @@ test('duplicates a slide element in PresentationEditor via toolbar control', asy
   await page.evaluate(async () => {
     await (window as unknown as { __OPENDOCS_AGENT__: { openSample: (k: string) => Promise<void> } }).__OPENDOCS_AGENT__.openSample('pptx');
   });
+  await page.getByTestId('pptx-mode-edit').click();
 
   const beforeCount = await page.evaluate(() => {
     const info = (window as unknown as { __OPENDOCS_AGENT__: { inspect: () => { outline: Array<{ elements: unknown[] }> } } }).__OPENDOCS_AGENT__.inspect();
@@ -146,6 +149,7 @@ test('supports RichDoc status bar stats, A4 page view toggle, and hyperlink popo
 
   await page.goto('/');
   await page.getByRole('button', { name: /Word 문서/i }).click();
+  await page.getByTestId('docx-mode-edit').click();
 
   await expect(page.getByTestId('rich-status-bar')).toContainText('공백 포함');
   await expect(page.getByTestId('rich-status-bar')).toContainText('공백 제외');
@@ -172,6 +176,7 @@ test('supports Spreadsheet full-column selection and drag fill handle', async ({
 
   await page.goto('/');
   await page.getByRole('button', { name: /스프레드시트/i }).click();
+  await page.getByTestId('xlsx-mode-edit').click();
 
   await page.locator('thead th', { hasText: /^B$/ }).click();
   await expect(page.getByText(/^B1:B\d+$/)).toBeVisible();
@@ -188,6 +193,7 @@ test('supports Presentation table row editing and arrow-key element nudge', asyn
 
   await page.goto('/');
   await page.getByRole('button', { name: /프레젠테이션/i }).click();
+  await page.getByTestId('pptx-mode-edit').click();
 
   await page.getByTitle('표 추가').click();
   const tableEl = page.getByTestId('slide-element').last();

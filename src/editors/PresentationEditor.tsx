@@ -37,7 +37,6 @@ import type { PresentationModel, SlideData, SlideElement } from '../types/docume
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
 import { PptxWysiwygOverlay } from '../components/PptxWysiwygOverlay';
-import { UnifiedSlideEditorBridge } from '../engine/adapters/UnifiedSlideEditorBridge';
 
 interface PresentationEditorProps {
   docId: string;
@@ -61,9 +60,9 @@ export function PresentationEditor({
   findOpen,
   onFindOpenChange,
 }: PresentationEditorProps) {
-  const [layoutDocId, setLayoutDocId] = useState<string | null>(null);
-  const [canvasDocId, setCanvasDocId] = useState<string | null>(null);
-  const canvasActive = canvasDocId === docId;
+  const [layoutDocId, setLayoutDocId] = useState<string | null>(() =>
+    model.originalBytes ? docId : null,
+  );
   const layoutActive = layoutDocId === docId && Boolean(model.originalBytes);
   const history = useUndoHistory(
     model,
@@ -398,7 +397,7 @@ export function PresentationEditor({
   };
 
   useEffect(() => {
-    if (layoutActive || canvasActive || presenting || !selectedEl) return;
+    if (layoutActive || presenting || !selectedEl) return;
     const onKey = (e: KeyboardEvent) => {
       const targetEl = e.target as HTMLElement | null;
       const targetTag = targetEl?.tagName;
@@ -533,7 +532,7 @@ export function PresentationEditor({
   };
 
   const aspectClass = model.aspectRatio === '4:3' ? 'aspect-[4/3]' : 'aspect-video';
-  const switchToEdit = () => { setLayoutDocId(null); setCanvasDocId(null); };
+  const switchToEdit = () => setLayoutDocId(null);
   const modeSwitcher = (
     <div role="group" aria-label="PPTX 보기 모드"
       className="inline-flex items-center p-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] shrink-0">
@@ -541,7 +540,6 @@ export function PresentationEditor({
         className={`toolbar-seg ${layoutActive ? 'active' : ''}`}
         onClick={() => {
           setLayoutDocId(docId);
-          setCanvasDocId(null);
           setSelectedElId(null);
           setEditingShapeId(null);
           setSearchQuery('');
@@ -549,37 +547,12 @@ export function PresentationEditor({
         }}>
         <Eye className="w-3.5 h-3.5" /> 원본 양식
       </button>}
-      <button type="button" aria-pressed={!layoutActive && !canvasActive} data-testid="pptx-mode-edit"
-        className={`toolbar-seg ${!layoutActive && !canvasActive ? 'active' : ''}`} onClick={switchToEdit}>
+      <button type="button" aria-pressed={!layoutActive} data-testid="pptx-mode-edit"
+        className={`toolbar-seg ${!layoutActive ? 'active' : ''}`} onClick={switchToEdit}>
         <Edit3 className="w-3.5 h-3.5" /> 슬라이드 편집
-      </button>
-      <button type="button" aria-pressed={canvasActive} data-testid="pptx-mode-canvas"
-        className={`toolbar-seg ${canvasActive ? 'active' : ''}`}
-        onClick={() => {
-          setLayoutDocId(null);
-          setCanvasDocId(docId);
-          setSelectedElId(null);
-          setEditingShapeId(null);
-          setSearchQuery('');
-          onFindOpenChange(false);
-        }}>
-        통합 Canvas
       </button>
     </div>
   );
-
-  if (canvasActive) {
-    return (
-      <div className="flex flex-col h-full min-h-0 relative">
-        <div className="editor-subbar flex items-center px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] shrink-0 overflow-x-auto">
-          {modeSwitcher}
-        </div>
-        <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-8 bg-[var(--canvas)] [&>.unified-slide-editor-bridge]:min-h-full [&>.unified-slide-editor-bridge]:flex [&>.unified-slide-editor-bridge]:flex-col [&_nav]:flex [&_nav]:items-center [&_nav]:gap-3 [&_nav]:mb-3">
-          <UnifiedSlideEditorBridge key={docId} model={model} onChange={onChange} />
-        </div>
-      </div>
-    );
-  }
 
   if (layoutActive && model.originalBytes) {
     return (

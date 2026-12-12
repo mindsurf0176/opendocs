@@ -31,7 +31,7 @@ import { getFormatMeta, replaceExtension, suggestEditedCopyName } from './format
 import { convertDocumentToTarget, type ConversionTarget } from './formats/convert';
 import { inspectXlsxSaveStrategy } from './formats/spreadsheet';
 import { createWorkbookBaseline, inspectXlsxPreservedFeatures } from './formats/xlsxInPlace';
-import { createRichBaseline } from './formats/richInPlaceDiff';
+import { createRichBaseline, patchRichDocumentInPlace } from './formats/richInPlaceDiff';
 import { extractPdfPagesTextBrowser } from './platform/pdfBrowser';
 import {
   isTauriRuntime,
@@ -331,7 +331,9 @@ export function App() {
         const unchangedOriginal = !activeDoc.dirty && targetFmt === activeDoc.format
           ? targetFmt === 'pptx' && payload.kind === 'presentation'
             ? payload.data.originalBytes
-            : targetFmt === 'docx' && payload.kind === 'rich' && payload.data.originalFormat === 'docx'
+            : (targetFmt === 'docx' || targetFmt === 'hwpx') &&
+                payload.kind === 'rich' &&
+                payload.data.originalFormat === targetFmt
               ? payload.data.originalBytes
               : undefined
           : undefined;
@@ -340,10 +342,25 @@ export function App() {
           activeDoc.format === 'pptx' &&
           payload.kind === 'presentation' &&
           Boolean(payload.data.inPlaceLayoutPatched);
+        const richPatched =
+          !unchangedOriginal &&
+          targetFmt === activeDoc.format &&
+          (targetFmt === 'docx' || targetFmt === 'hwpx') &&
+          payload.kind === 'rich' &&
+          payload.data.originalFormat === targetFmt &&
+          payload.data.originalBaseline
+            ? await patchRichDocumentInPlace(
+                payload.data,
+                payload.data.originalBaseline,
+                targetFmt,
+              )
+            : null;
+        const richInPlace = Boolean(richPatched);
         const protectOriginalDoc = Boolean(
           !options?.forceSaveAs &&
             !unchangedOriginal &&
             !pptxInPlace &&
+            !richInPlace &&
             hasNativeTarget &&
             targetFmt === activeDoc.format &&
             (Boolean(xlsxStrategy?.lossy) ||
@@ -355,7 +372,9 @@ export function App() {
 
         const { bytes, actualFormat } = unchangedOriginal
           ? { bytes: unchangedOriginal, actualFormat: targetFmt }
-          : await serializeDocumentToBytes(activeDoc, options?.targetFormat);
+          : richPatched
+            ? { bytes: richPatched.bytes, actualFormat: targetFmt }
+            : await serializeDocumentToBytes(activeDoc, options?.targetFormat);
         const meta = getFormatMeta(actualFormat);
         const baseTargetName =
           actualFormat !== activeDoc.format

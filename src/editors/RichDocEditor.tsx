@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, EditorContent, Extension, Mark, mergeAttributes } from '@tiptap/react';
-import { UnifiedDocEditorBridge } from '../engine/adapters/UnifiedDocEditorBridge';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import TextAlign from '@tiptap/extension-text-align';
@@ -160,8 +159,8 @@ export function RichDocEditor({
   const isHangul = format === 'hwpx' || format === 'hwp';
   const canViewDocxLayout = format === 'docx' && model.originalFormat === 'docx' && Boolean(model.originalBytes);
   const prevViewDocIdRef = useRef(docId);
-  const [viewMode, setViewMode] = useState<'layout' | 'edit' | 'canvas'>(() =>
-    isHangul && Boolean(model.originalBytes) ? 'layout' : 'edit',
+  const [viewMode, setViewMode] = useState<'layout' | 'edit'>(() =>
+    (isHangul || canViewDocxLayout) && Boolean(model.originalBytes) ? 'layout' : 'edit',
   );
   const [editedPreviewBytes, setEditedPreviewBytes] = useState<Uint8Array | null>(null);
   const previewBaseline = useRef({ docId, model });
@@ -175,7 +174,6 @@ export function RichDocEditor({
   const [linkDraft, setLinkDraft] = useState('');
   const isHangulLayoutActive = isHangul && viewMode === 'layout';
   const isDocxLayoutActive = canViewDocxLayout && viewMode === 'layout' && !findOpen;
-  const isCanvasActive = viewMode === 'canvas';
   const isLayoutActive = isHangulLayoutActive || isDocxLayoutActive;
   const ignoredLayoutTexts = useMemo(() => [model.headerText ?? '', model.footerText ?? ''], [model.headerText, model.footerText]);
 
@@ -213,15 +211,15 @@ export function RichDocEditor({
   useEffect(() => {
     if (prevViewDocIdRef.current !== docId) {
       prevViewDocIdRef.current = docId;
-      setViewMode(isHangul && Boolean(model.originalBytes) ? 'layout' : 'edit');
+      setViewMode((isHangul || canViewDocxLayout) && Boolean(model.originalBytes) ? 'layout' : 'edit');
       setEditedPreviewBytes(null);
       setHangulPageTexts([]);
     }
-  }, [docId, isHangul, model.originalBytes]);
+  }, [docId, isHangul, canViewDocxLayout, model.originalBytes]);
 
   useEffect(() => {
-    if ((canViewDocxLayout || isCanvasActive) && findOpen) setViewMode('edit');
-  }, [canViewDocxLayout, isCanvasActive, findOpen]);
+    if (canViewDocxLayout && findOpen) setViewMode('edit');
+  }, [canViewDocxLayout, findOpen]);
 
   useEffect(() => {
     if (previewBaseline.current.docId !== docId) previewBaseline.current = { docId, model };
@@ -470,26 +468,19 @@ export function RichDocEditor({
               </button>}
               <button
                 type="button"
-                aria-pressed={!isLayoutActive && !isCanvasActive}
+                aria-pressed={!isLayoutActive}
                 data-testid={`${modePrefix}-mode-edit`}
                 onClick={() => setViewMode('edit')}
-                className={`toolbar-seg ${!isLayoutActive && !isCanvasActive ? 'active' : ''}`}
+                className={`toolbar-seg ${!isLayoutActive ? 'active' : ''}`}
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>텍스트 편집</span>
-              </button>
-              <button type="button" data-testid="rich-mode-canvas" aria-pressed={isCanvasActive}
-                onClick={() => { onFindOpenChange(false); setLinkPopoverOpen(false); setViewMode('canvas'); }}
-                className={`toolbar-seg ${isCanvasActive ? 'active' : ''}`}>
-                <FileText className="w-3.5 h-3.5" /><span>통합 Canvas</span>
               </button>
             </div>
             {!isLayoutActive && <div className="toolbar-divider" />}
           </>
         )}
 
-        {(
-          <fieldset disabled={isCanvasActive} className="contents">
         <button
           type="button"
           onClick={() => editor.chain().focus().undo().run()}
@@ -863,23 +854,23 @@ export function RichDocEditor({
           </button>
         )}
 
-        <button
-          type="button"
-          data-testid="rich-pageview-toggle"
-          onClick={() => setPageView((v) => !v)}
-          className={`toolbar-btn ${pageView ? 'is-active' : ''}`}
-          title="A4 페이지 구분 보기 전환"
-        >
-          <FileText className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">페이지 뷰</span>
-        </button>
-          </fieldset>
+        {!isLayoutActive && (
+          <button
+            type="button"
+            data-testid="rich-pageview-toggle"
+            onClick={() => setPageView((v) => !v)}
+            className={`toolbar-btn ${pageView ? 'is-active' : ''}`}
+            title="A4 페이지 구분 보기 전환"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span className="hidden xl:inline">페이지 뷰</span>
+          </button>
         )}
 
         <div className="flex-1" />
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {!isLayoutActive && !isCanvasActive && (
+          {!isLayoutActive && (
             <button
               type="button"
               data-testid="rich-outline-toggle"
@@ -925,7 +916,7 @@ export function RichDocEditor({
         </div>
       </div>
 
-      {linkPopoverOpen && !isLayoutActive && !isCanvasActive && (
+      {linkPopoverOpen && !isLayoutActive && (
         <form
           data-testid="rich-link-popover"
           onSubmit={(e) => {
@@ -1018,13 +1009,10 @@ export function RichDocEditor({
         />
       )}
 
-      {isCanvasActive && <UnifiedDocEditorBridge key={docId} docId={docId} model={model} onChange={onChange}
-        className="flex-1 min-h-0" />}
-
       {/* Paper Canvas (+ Optional Outline Sidebar) */}
       <div
         className={
-          isLayoutActive || isCanvasActive
+          isLayoutActive
             ? 'hidden'
             : 'flex-1 min-h-0 flex overflow-hidden bg-[var(--canvas)]'
         }

@@ -62,10 +62,7 @@ test('PPTX original view draws masters and charts locally without changing the f
   const layout = page.getByTestId('pptx-mode-layout');
   const edit = page.getByTestId('pptx-mode-edit');
   const canvas = page.getByTestId('pptx-layout-canvas');
-  await expect(edit).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByTestId('slide-element')).toHaveCount(1);
-  if (process.env.OPENDOCS_QA_CAPTURES) await page.screenshot({ path: info.outputPath('pptx-edit.png') });
-  await layout.click();
+  await expect(layout).toHaveAttribute('aria-pressed', 'true');
   await expect(canvas).toBeVisible();
   const colors = await canvas.evaluate((element) => {
     const c = element as HTMLCanvasElement;
@@ -181,6 +178,7 @@ test('PPTX original print keeps slide masters, charts and the authored PDF page 
   await notes.check();
   await expect(frame.locator('.slide-notes')).toContainText('Discuss the quarterly trend.');
   await modal.getByRole('button', { name: '인쇄 창 닫기' }).click();
+  await page.getByTestId('pptx-mode-edit').click();
   await page.getByTitle('표 추가').click();
   await page.getByTestId('print-modal-btn').click();
   await expect(source).toHaveValue('editor');
