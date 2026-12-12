@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, EditorContent, Extension, Mark, mergeAttributes } from '@tiptap/react';
+import { UnifiedDocEditorBridge } from '../engine/adapters/UnifiedDocEditorBridge';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
 import TextAlign from '@tiptap/extension-text-align';
@@ -159,7 +160,7 @@ export function RichDocEditor({
   const isHangul = format === 'hwpx' || format === 'hwp';
   const canViewDocxLayout = format === 'docx' && model.originalFormat === 'docx' && Boolean(model.originalBytes);
   const prevViewDocIdRef = useRef(docId);
-  const [viewMode, setViewMode] = useState<'layout' | 'edit'>(() =>
+  const [viewMode, setViewMode] = useState<'layout' | 'edit' | 'canvas'>(() =>
     isHangul && Boolean(model.originalBytes) ? 'layout' : 'edit',
   );
   const [editedPreviewBytes, setEditedPreviewBytes] = useState<Uint8Array | null>(null);
@@ -174,6 +175,7 @@ export function RichDocEditor({
   const [linkDraft, setLinkDraft] = useState('');
   const isHangulLayoutActive = isHangul && viewMode === 'layout';
   const isDocxLayoutActive = canViewDocxLayout && viewMode === 'layout' && !findOpen;
+  const isCanvasActive = viewMode === 'canvas';
   const isLayoutActive = isHangulLayoutActive || isDocxLayoutActive;
   const ignoredLayoutTexts = useMemo(() => [model.headerText ?? '', model.footerText ?? ''], [model.headerText, model.footerText]);
 
@@ -218,8 +220,8 @@ export function RichDocEditor({
   }, [docId, isHangul, model.originalBytes]);
 
   useEffect(() => {
-    if (canViewDocxLayout && findOpen) setViewMode('edit');
-  }, [canViewDocxLayout, findOpen]);
+    if ((canViewDocxLayout || isCanvasActive) && findOpen) setViewMode('edit');
+  }, [canViewDocxLayout, isCanvasActive, findOpen]);
 
   useEffect(() => {
     if (previewBaseline.current.docId !== docId) previewBaseline.current = { docId, model };
@@ -260,7 +262,7 @@ export function RichDocEditor({
     if (model.html !== editor.getHTML()) {
       editor.commands.setContent(model.html, false);
     }
-  }, [docId, editor, model.html]);
+  }, [docId, editor, model.html, viewMode]);
 
   const handleImagePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -442,14 +444,14 @@ export function RichDocEditor({
       />
       {/* Formatting Ribbon */}
       <div onMouseDown={(event) => { if (isLayoutActive && (event.target as HTMLElement).closest('button')) event.preventDefault(); }} className="editor-subbar flex items-center gap-1 px-2.5 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
-        {(isHangul || canViewDocxLayout) && (
+        {(
           <>
             <div
               role="group"
               aria-label={isHangul ? '한글 보기 모드' : 'DOCX 보기 모드'}
               className="inline-flex items-center p-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] shrink-0"
             >
-              <button
+              {(isHangul || canViewDocxLayout) && <button
                 type="button"
                 aria-pressed={isLayoutActive}
                 data-testid={`${modePrefix}-mode-layout`}
@@ -465,16 +467,21 @@ export function RichDocEditor({
               >
                 <Eye className="w-3.5 h-3.5" />
                 <span>원본 양식</span>
-              </button>
+              </button>}
               <button
                 type="button"
-                aria-pressed={!isLayoutActive}
+                aria-pressed={!isLayoutActive && !isCanvasActive}
                 data-testid={`${modePrefix}-mode-edit`}
                 onClick={() => setViewMode('edit')}
-                className={`toolbar-seg ${!isLayoutActive ? 'active' : ''}`}
+                className={`toolbar-seg ${!isLayoutActive && !isCanvasActive ? 'active' : ''}`}
               >
                 <Edit3 className="w-3.5 h-3.5" />
                 <span>텍스트 편집</span>
+              </button>
+              <button type="button" data-testid="rich-mode-canvas" aria-pressed={isCanvasActive}
+                onClick={() => { onFindOpenChange(false); setLinkPopoverOpen(false); setViewMode('canvas'); }}
+                className={`toolbar-seg ${isCanvasActive ? 'active' : ''}`}>
+                <FileText className="w-3.5 h-3.5" /><span>통합 Canvas</span>
               </button>
             </div>
             {!isLayoutActive && <div className="toolbar-divider" />}
@@ -482,7 +489,7 @@ export function RichDocEditor({
         )}
 
         {(
-          <>
+          <fieldset disabled={isCanvasActive} className="contents">
         <button
           type="button"
           onClick={() => editor.chain().focus().undo().run()}
@@ -866,13 +873,13 @@ export function RichDocEditor({
           <FileText className="w-3.5 h-3.5" />
           <span className="hidden xl:inline">페이지 뷰</span>
         </button>
-          </>
+          </fieldset>
         )}
 
         <div className="flex-1" />
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {!isLayoutActive && (
+          {!isLayoutActive && !isCanvasActive && (
             <button
               type="button"
               data-testid="rich-outline-toggle"
@@ -918,7 +925,7 @@ export function RichDocEditor({
         </div>
       </div>
 
-      {linkPopoverOpen && !isLayoutActive && (
+      {linkPopoverOpen && !isLayoutActive && !isCanvasActive && (
         <form
           data-testid="rich-link-popover"
           onSubmit={(e) => {
@@ -1011,10 +1018,13 @@ export function RichDocEditor({
         />
       )}
 
+      {isCanvasActive && <UnifiedDocEditorBridge key={docId} docId={docId} model={model} onChange={onChange}
+        className="flex-1 min-h-0" />}
+
       {/* Paper Canvas (+ Optional Outline Sidebar) */}
       <div
         className={
-          isLayoutActive
+          isLayoutActive || isCanvasActive
             ? 'hidden'
             : 'flex-1 min-h-0 flex overflow-hidden bg-[var(--canvas)]'
         }

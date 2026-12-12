@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { cellCoordToA1, cellToRect, mergedCell, pointToCell, sheetHeaderHeight, sheetHeaderWidth, visibleCellRange } from './gridLayout';
+import { cellCoordToA1, cellToRect, mergedCell, pointToCell, sheetHeaderHeight, sheetHeaderWidth, sheetFrozenCols, sheetFrozenRows, sheetFrozenWidth, sheetFrozenHeight, visibleSheetPanes } from './gridLayout';
 import type { CellCoord, SheetCell, SheetGrid } from './gridLayout';
 
 export interface UnifiedSheetCanvasProps {
@@ -42,42 +42,64 @@ export function UnifiedSheetCanvas({ grid, cells, width = 800, height = 480, rea
     canvas.current.width = Math.round(viewportWidth * dpr); canvas.current.height = Math.round(height * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, viewportWidth, height);
-    const range = visibleCellRange(grid, viewportWidth, height, scroll.x, scroll.y);
-    ctx.save(); ctx.beginPath(); ctx.rect(headerW, headerH, Math.max(0, viewportWidth - headerW), Math.max(0, height - headerH)); ctx.clip();
-    const drawn = new Set<string>();
-    if (range) for (let row = range.startRow; row <= range.endRow; row++) for (let col = range.startCol; col <= range.endCol; col++) {
-      const merge = mergedCell(grid, row, col), r = merge?.startRow ?? row, c = merge?.startCol ?? col;
-      const key = cellCoordToA1(r, c); if (drawn.has(key)) continue; drawn.add(key);
-      const box = cellToRect(grid, r, c, scroll.x, scroll.y), cell = cells[key];
-      const style = typeof cell === 'string' ? undefined : cell?.style;
-      ctx.fillStyle = style?.backgroundColor ?? '#ffffff'; ctx.fillRect(box.x, box.y, box.w, box.h);
-      ctx.strokeStyle = '#e4e4e7'; ctx.lineWidth = 1; ctx.strokeRect(box.x, box.y, box.w, box.h);
-      ctx.save(); ctx.beginPath(); ctx.rect(box.x + 3, box.y + 1, Math.max(0, box.w - 6), Math.max(0, box.h - 2)); ctx.clip();
-      ctx.font = `${style?.italic ? 'italic ' : ''}${style?.bold ? 'bold ' : ''}${style?.fontSize ?? 13}px ${style?.fontFamily ?? 'sans-serif'}`;
-      ctx.fillStyle = style?.color ?? '#18181b'; ctx.textBaseline = 'middle'; ctx.fillText(textOf(cell), box.x + 5, box.y + box.h / 2);
+    const panes = visibleSheetPanes(grid, viewportWidth, height, scroll.x, scroll.y);
+    for (const pane of panes) {
+      const { range, clip } = pane;
+      ctx.save(); ctx.beginPath(); ctx.rect(clip.x, clip.y, clip.w, clip.h); ctx.clip();
+      const drawn = new Set<string>();
+      for (let row = range.startRow; row <= range.endRow; row++) for (let col = range.startCol; col <= range.endCol; col++) {
+        const merge = mergedCell(grid, row, col), r = merge?.startRow ?? row, c = merge?.startCol ?? col;
+        const key = cellCoordToA1(r, c); if (drawn.has(key)) continue; drawn.add(key);
+        // A merge crossing a divider is clipped independently in each pane.
+        const base = cellToRect(grid, r, c);
+        const box = { ...base, x: base.x - pane.scrollX, y: base.y - pane.scrollY }, cell = cells[key];
+        const style = typeof cell === 'string' ? undefined : cell?.style;
+        ctx.fillStyle = style?.backgroundColor ?? '#ffffff'; ctx.fillRect(box.x, box.y, box.w, box.h);
+        ctx.strokeStyle = '#e4e4e7'; ctx.lineWidth = 1; ctx.strokeRect(box.x, box.y, box.w, box.h);
+        ctx.save(); ctx.beginPath(); ctx.rect(box.x + 3, box.y + 1, Math.max(0, box.w - 6), Math.max(0, box.h - 2)); ctx.clip();
+        ctx.font = `${style?.italic ? 'italic ' : ''}${style?.bold ? 'bold ' : ''}${style?.fontSize ?? 13}px ${style?.fontFamily ?? 'sans-serif'}`;
+        ctx.fillStyle = style?.color ?? '#18181b'; ctx.textBaseline = 'middle'; ctx.textAlign = style?.align ?? 'left';
+        const textX = ctx.textAlign === 'center' ? box.x + box.w / 2 : ctx.textAlign === 'right' ? box.x + box.w - 5 : box.x + 5;
+        ctx.fillText(textOf(cell), textX, box.y + box.h / 2);
+        ctx.restore();
+      }
+      if (valid) {
+        const base = cellToRect(grid, active.row, active.col);
+        const box = { ...base, x: base.x - pane.scrollX, y: base.y - pane.scrollY };
+        ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2; ctx.strokeRect(box.x + 1, box.y + 1, Math.max(0, box.w - 2), Math.max(0, box.h - 2));
+        ctx.fillStyle = '#2563eb'; ctx.fillRect(box.x + box.w - 4, box.y + box.h - 4, 7, 7);
+      }
       ctx.restore();
     }
-    if (rect) {
-      ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2; ctx.strokeRect(rect.x + 1, rect.y + 1, Math.max(0, rect.w - 2), Math.max(0, rect.h - 2));
-      ctx.fillStyle = '#2563eb'; ctx.fillRect(rect.x + rect.w - 4, rect.y + rect.h - 4, 7, 7);
-    }
-    ctx.restore();
     ctx.fillStyle = '#f4f4f5'; ctx.fillRect(0, 0, viewportWidth, headerH); ctx.fillRect(0, 0, headerW, height);
-    ctx.font = '12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    // Headers share the body offsets but never scroll across the corner.
-    ctx.save(); ctx.beginPath(); ctx.rect(headerW, 0, Math.max(0, viewportWidth - headerW), headerH); ctx.clip();
-    if (range) for (let col = range.startCol; col <= range.endCol; col++) {
-      const x = headerW + grid.colWidths.slice(0, col).reduce((s, v) => s + Math.max(0, v), 0) - scroll.x;
-      ctx.fillStyle = '#52525b'; ctx.fillText(cellCoordToA1(0, col).replace(/1$/, ''), x + grid.colWidths[col] / 2, headerH / 2);
-      ctx.strokeStyle = '#d4d4d8'; ctx.strokeRect(x, 0, grid.colWidths[col], headerH);
+    ctx.font = '12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineWidth = 1;
+    const columnStrips = new Set<number>(), rowStrips = new Set<number>();
+    for (const { range, clip, scrollX, scrollY } of panes) {
+      if (!columnStrips.has(clip.x)) {
+        columnStrips.add(clip.x);
+        ctx.save(); ctx.beginPath(); ctx.rect(clip.x, 0, clip.w, headerH); ctx.clip();
+        for (let col = range.startCol; col <= range.endCol; col++) {
+          // Header dimensions must not inherit a merged cell's dimensions or origin.
+          const headerX = headerW + grid.colWidths.slice(0, col).reduce((s, v) => s + (Number.isFinite(v) ? Math.max(0, v) : 0), 0) - scrollX;
+          ctx.fillStyle = '#52525b'; ctx.fillText(cellCoordToA1(0, col).replace(/1$/, ''), headerX + grid.colWidths[col] / 2, headerH / 2);
+          ctx.strokeStyle = '#d4d4d8'; ctx.strokeRect(headerX, 0, grid.colWidths[col], headerH);
+        }
+        ctx.restore();
+      }
+      if (!rowStrips.has(clip.y)) {
+        rowStrips.add(clip.y);
+        ctx.save(); ctx.beginPath(); ctx.rect(0, clip.y, headerW, clip.h); ctx.clip();
+        for (let row = range.startRow; row <= range.endRow; row++) {
+          const y = headerH + grid.rowHeights.slice(0, row).reduce((s, v) => s + (Number.isFinite(v) ? Math.max(0, v) : 0), 0) - scrollY;
+          ctx.fillStyle = '#52525b'; ctx.fillText(String(row + 1), headerW / 2, y + grid.rowHeights[row] / 2);
+          ctx.strokeStyle = '#d4d4d8'; ctx.strokeRect(0, y, headerW, grid.rowHeights[row]);
+        }
+        ctx.restore();
+      }
     }
-    ctx.restore(); ctx.save(); ctx.beginPath(); ctx.rect(0, headerH, headerW, Math.max(0, height - headerH)); ctx.clip();
-    if (range) for (let row = range.startRow; row <= range.endRow; row++) {
-      const y = headerH + grid.rowHeights.slice(0, row).reduce((s, v) => s + Math.max(0, v), 0) - scroll.y;
-      ctx.fillStyle = '#52525b'; ctx.fillText(String(row + 1), headerW / 2, y + grid.rowHeights[row] / 2);
-      ctx.strokeStyle = '#d4d4d8'; ctx.strokeRect(0, y, headerW, grid.rowHeights[row]);
-    }
-    ctx.restore();
+    ctx.fillStyle = '#a1a1aa';
+    if (sheetFrozenWidth(grid) > 0) ctx.fillRect(headerW + sheetFrozenWidth(grid) - 1, 0, 1, height);
+    if (sheetFrozenHeight(grid) > 0) ctx.fillRect(0, headerH + sheetFrozenHeight(grid) - 1, viewportWidth, 1);
   }, [grid, cells, viewportWidth, height, scroll.x, scroll.y, active.row, active.col, headerW, headerH, rect?.x, rect?.y, rect?.w, rect?.h]);
 
   function commit() {
@@ -95,10 +117,16 @@ export function UnifiedSheetCanvas({ grid, cells, width = 800, height = 480, rea
     const box = cellToRect(grid, next.row, next.col);
     if (scroller.current) {
       const target = scroller.current;
-      if (box.x - target.scrollLeft < headerW) target.scrollLeft = box.x - headerW;
-      else if (box.x + box.w - target.scrollLeft > target.clientWidth) target.scrollLeft = box.x + box.w - target.clientWidth;
-      if (box.y - target.scrollTop < headerH) target.scrollTop = box.y - headerH;
-      else if (box.y + box.h - target.scrollTop > target.clientHeight) target.scrollTop = box.y + box.h - target.clientHeight;
+      if (next.col >= sheetFrozenCols(grid)) {
+        const left = headerW + sheetFrozenWidth(grid);
+        if (box.x - target.scrollLeft < left) target.scrollLeft = Math.max(0, box.x - left);
+        else if (box.x + box.w - target.scrollLeft > target.clientWidth) target.scrollLeft = Math.max(0, box.x + box.w - target.clientWidth);
+      }
+      if (next.row >= sheetFrozenRows(grid)) {
+        const top = headerH + sheetFrozenHeight(grid);
+        if (box.y - target.scrollTop < top) target.scrollTop = Math.max(0, box.y - top);
+        else if (box.y + box.h - target.scrollTop > target.clientHeight) target.scrollTop = Math.max(0, box.y + box.h - target.clientHeight);
+      }
     }
   }
   function keyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -114,7 +142,10 @@ export function UnifiedSheetCanvas({ grid, cells, width = 800, height = 480, rea
       const targetMerge = mergedCell(grid, row, col); select({ row: targetMerge?.startRow ?? row, col: targetMerge?.startCol ?? col });
     } else if (!editing && event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) { event.preventDefault(); beginEdit(event.key); }
   }
-  const proxyVisible = editing && rect && rect.x >= headerW && rect.y >= headerH;
+  const paneLeft = headerW + (active.col < sheetFrozenCols(grid) ? 0 : sheetFrozenWidth(grid));
+  const paneTop = headerH + (active.row < sheetFrozenRows(grid) ? 0 : sheetFrozenHeight(grid));
+  const proxyVisible = editing && rect && rect.x + rect.w > paneLeft && rect.y + rect.h > paneTop && rect.x < viewportWidth && rect.y < height;
+  const activeStyle = valid ? cells[cellCoordToA1(active.row, active.col)] : undefined;
   return <div ref={container} style={{ position: 'relative', width, height, maxWidth: '100%', overflow: 'hidden' }}>
     <canvas ref={canvas} aria-hidden="true" style={{ width: viewportWidth, height, display: 'block' }} />
     <div ref={scroller} role="grid" aria-label="스프레드시트" aria-rowcount={grid.rowHeights.length} aria-colcount={grid.colWidths.length}
@@ -138,6 +169,8 @@ export function UnifiedSheetCanvas({ grid, cells, width = 800, height = 480, rea
       onBlur={() => { if (!composing.current) commit(); }}
       style={{ position: 'absolute', left: rect?.x ?? headerW, top: rect?.y ?? headerH, width: rect?.w ?? 1, height: rect?.h ?? 1,
         opacity: proxyVisible ? 1 : 0, pointerEvents: proxyVisible ? 'auto' : 'none', resize: 'none', boxSizing: 'border-box', padding: '4px', margin: 0,
+        clipPath: `inset(${Math.max(0, paneTop - (rect?.y ?? paneTop))}px 0 0 ${Math.max(0, paneLeft - (rect?.x ?? paneLeft))}px)`,
+        textAlign: typeof activeStyle === 'string' ? 'left' : activeStyle?.style?.align ?? 'left',
         border: '2px solid #2563eb', background: '#fff', color: '#18181b', font: '13px sans-serif', zIndex: 2 }} />
   </div>;
 }

@@ -2,10 +2,11 @@ import type { EngineRect, EngineTextStyle, TextMeasureFn } from '../types';
 
 export interface SlideElement extends EngineRect {
   id: string;
-  kind: 'shape' | 'text' | 'table';
-  shape?: 'rect' | 'ellipse';
+  kind: 'shape' | 'text' | 'table' | 'image';
+  shape?: 'rect' | 'roundRect' | 'ellipse';
   text?: string;
-  style?: Partial<EngineTextStyle>;
+  style?: Partial<EngineTextStyle> & { align?: 'left' | 'center' | 'right' };
+  imageDataUrl?: string;
   fill?: string;
   stroke?: string;
   /** Clockwise rotation in degrees about element center. */

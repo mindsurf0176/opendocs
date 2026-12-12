@@ -1,13 +1,9 @@
 import type { PresentationModel, SlideData, SlideElement as PresentationElement } from '../../types/document';
 import type { DirtyBlockTracker } from '../index';
 import type { EngineSlide, SlideElement } from '../slide/slideEngine';
-import type { EngineTextStyle } from '../types';
 
 export type SlideAspectRatio = PresentationModel['aspectRatio'];
-/** Alignment is retained here because the current canvas text style has no align field. */
-export type PresentationEngineElement = SlideElement & {
-  style?: Partial<EngineTextStyle> & { align?: PresentationElement['align'] };
-};
+export type PresentationEngineElement = SlideElement;
 
 function dimensions(aspectRatio: SlideAspectRatio) {
   return { width: 960, height: aspectRatio === '4:3' ? 720 : 540 };
@@ -15,10 +11,11 @@ function dimensions(aspectRatio: SlideAspectRatio) {
 
 function toEngine(element: PresentationElement, width: number, height: number): PresentationEngineElement {
   return {
-    id: element.id, kind: element.type === 'image' ? 'shape' : element.type,
+    id: element.id, kind: element.type,
     x: element.x * width / 100, y: element.y * height / 100,
     w: element.w * width / 100, h: element.h * height / 100,
-    shape: element.type === 'shape' ? (element.shapeKind === 'ellipse' ? 'ellipse' : 'rect') : undefined,
+    shape: element.type === 'shape' ? (element.shapeKind ?? 'rect') : undefined,
+    imageDataUrl: element.imageDataUrl,
     text: element.text, fill: element.fill, stroke: element.borderColor,
     style: {
       fontSize: element.fontSize ?? (element.type === 'text' ? 18 : 16),
@@ -29,11 +26,10 @@ function toEngine(element: PresentationElement, width: number, height: number): 
   };
 }
 
-/** Images have no engine counterpart; reverse conversion retains them verbatim. */
+/** Preserve element order, including embedded images, in slide coordinates. */
 export function presentationSlideToEngineSlide(slide: SlideData, aspectRatio: SlideAspectRatio): EngineSlide & { elements: PresentationEngineElement[] } {
   const size = dimensions(aspectRatio);
-  return { ...size, background: slide.background, elements: slide.elements
-    .filter(element => element.type !== 'image').map(element => toEngine(element, size.width, size.height)) };
+  return { ...size, background: slide.background, elements: slide.elements.map(element => toEngine(element, size.width, size.height)) };
 }
 
 function sameRows(a?: string[][], b?: string[][]) {
@@ -54,15 +50,16 @@ export function engineSlideToPresentationSlide(
   let changed = false;
   const elements: PresentationElement[] = [];
   for (const original of baseSlide.elements) {
-    if (original.type === 'image') { elements.push(original); continue; }
     const edited = byId.get(original.id);
+    // Older callers omit images; keep their original image objects intact.
+    if (!edited && original.type === 'image') { elements.push(original); continue; }
     if (!edited) { changed = true; tracker?.markDirty(`${baseSlide.id}:${original.id}`); continue; }
     const before = toEngine(original, width, height);
     const patch: Partial<PresentationElement> = {};
     for (const key of ['x', 'y', 'w', 'h'] as const) {
       if (edited[key] !== before[key]) patch[key] = edited[key] / (key === 'x' || key === 'w' ? width : height) * 100;
     }
-    for (const key of ['text', 'fill'] as const) {
+    for (const key of ['text', 'fill', 'imageDataUrl'] as const) {
       if (edited[key] !== before[key]) patch[key] = edited[key];
     }
     if (edited.stroke !== before.stroke) patch.borderColor = edited.stroke;
@@ -84,6 +81,7 @@ export function engineSlideToPresentationSlide(
       x: edited.x / width * 100, y: edited.y / height * 100,
       w: edited.w / width * 100, h: edited.h / height * 100,
       text: edited.text, fill: edited.fill, borderColor: edited.stroke, shapeKind: edited.shape,
+      imageDataUrl: edited.imageDataUrl,
       fontSize: style?.fontSize, bold: style?.bold, italic: style?.italic,
       color: style?.color, align: style?.align, tableRows: edited.rows?.map(row => [...row]),
     });

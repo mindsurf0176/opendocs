@@ -5,7 +5,7 @@ import type { KeyCommandEvent } from '../canvas/UnifiedDocCanvas';
 import { caretToRect, createDefaultTextMeasure, deleteRange, EngineHistory, findParagraph, getParagraphText, insertTextAtRange, joinWithPreviousParagraph, layoutDocument, moveCaret, pointToCaret, selectionToRects, splitParagraph, toggleMarkInRange } from '../core';
 import type { EngineMark, EngineSnapshot } from '../core';
 import { createDirtyBlockTracker } from '../index';
-import type { EngineCaret, EngineDocument, EnginePageConfig, EngineParagraphBlock, EngineSelection, TextMeasureFn } from '../types';
+import type { EngineCaret, EngineDocument, EngineLayoutResult, EnginePageConfig, EngineParagraphBlock, EngineSelection, EngineTextStyle, TextMeasureFn } from '../types';
 import { applyDirtyDocBlocks, richDocToEngineDoc } from './docAdapter';
 import type { RichDocModel } from './docAdapter';
 
@@ -63,7 +63,7 @@ export function insertDocBridgeText(state: DocBridgeState, text: string): DocBri
 }
 
 /** Pure command helper used by the interactive bridge and headless unit tests. */
-export function executeDocBridgeCommand(state: DocBridgeState, event: KeyCommandEvent, measure?: TextMeasureFn): DocBridgeState {
+export function executeDocBridgeCommand(state: DocBridgeState, event: KeyCommandEvent, measure?: TextMeasureFn, visualLayout?: EngineLayoutResult): DocBridgeState {
   const { command, shiftKey } = event;
   const { doc, selection } = state;
   const ordered = orderedSelection(doc, selection);
@@ -101,7 +101,7 @@ export function executeDocBridgeCommand(state: DocBridgeState, event: KeyCommand
   }
   if (['left', 'right', 'up', 'down', 'home', 'end'].includes(command)) {
     const direction = command as 'left' | 'right' | 'up' | 'down' | 'home' | 'end';
-    const caret = !shiftKey && !collapsed(selection) && (direction === 'left' || direction === 'right') ? direction === 'left' ? ordered.anchor : ordered.focus : moveCaret(layoutDocument(doc, measure), selection.focus, direction, measure);
+    const caret = !shiftKey && !collapsed(selection) && (direction === 'left' || direction === 'right') ? direction === 'left' ? ordered.anchor : ordered.focus : moveCaret(visualLayout ?? layoutDocument(doc, measure), selection.focus, direction, measure);
     return { ...state, typingMarks: undefined, selection: { anchor: shiftKey ? selection.anchor : caret, focus: caret } };
   }
   return state; // History and native clipboard transfer belong to the bridge/Canvas.
@@ -137,6 +137,42 @@ export interface UnifiedDocEditorBridgeProps {
   measure?: TextMeasureFn;
 }
 
+/** Expand whitespace in the shared geometry so paint and hit testing agree. */
+function canvasLayout(doc: EngineDocument, measureText: TextMeasureFn) {
+  const layout = layoutDocument(doc, measureText);
+  const blocks = new Map(paragraphs(doc).map(block => [block.id, block]));
+  const spacing = new WeakMap<EngineTextStyle, number>();
+  for (const page of layout.pages) for (const line of page.lines) {
+    const block = blocks.get(line.blockId);
+    const text = layout.paragraphTexts[line.blockId];
+    // Final lines and explicit line breaks retain normal word spacing.
+    if (block?.align !== 'justify' || line.endOffset >= text.length || text[line.endOffset] === '\n') continue;
+    const cell = page.tableBoxes.find(box => line.x >= box.x && line.x < box.x + box.w && line.y >= box.y && line.y < box.y + box.h);
+    const right = cell ? cell.x + cell.w - (line.x - cell.x) : doc.page.width - doc.page.marginRight;
+    const gapCount = (text.slice(line.startOffset, line.endOffset).trimEnd().match(/[ \t]/g) ?? []).length;
+    const lastContent = line.startOffset + text.slice(line.startOffset, line.endOffset).trimEnd().length;
+    const trailingWidth = line.runs.reduce((width, run) => width + measureText(run.text.slice(Math.max(0, lastContent - run.startOffset)), run.style), 0);
+    const extra = gapCount ? Math.max(0, right - line.x - line.w + trailingWidth) / gapCount : 0;
+    if (!extra) continue;
+    let x = line.x;
+    line.runs = line.runs.flatMap(run => {
+      let offset = run.startOffset;
+      return (run.text.match(/[^ \t]+|[ \t]/g) ?? []).map(part => {
+        const style = { ...run.style };
+        const added = offset >= lastContent ? -measureText(part, style) : /^[ \t]$/.test(part) ? extra : 0;
+        if (added) spacing.set(style, added);
+        const w = measureText(part, style) + added;
+        const next = { ...run, style, text: part, x, w, startOffset: offset, endOffset: offset + part.length };
+        offset += part.length; x += w;
+        return next;
+      });
+    });
+    line.w = x - line.x;
+  }
+  const measure: TextMeasureFn = (text, style) => measureText(text, style) + (text ? spacing.get(style) ?? 0 : 0);
+  return { layout, measure };
+}
+
 export function UnifiedDocEditorBridge(props: UnifiedDocEditorBridgeProps) {
   const [state, setState] = useState(() => createDocBridgeState(richDocToEngineDoc(props.docId, props.model, props.page)));
   const current = useRef(state);
@@ -145,8 +181,8 @@ export function UnifiedDocEditorBridge(props: UnifiedDocEditorBridgeProps) {
   const base = useRef(props.model);
   const identity = useRef(props.docId);
   const emittedHtml = useRef<string | undefined>(undefined);
-  const measure = useMemo(() => props.measure ?? createDefaultTextMeasure(), [props.measure]);
-  const layout = useMemo(() => layoutDocument(state.doc, measure), [state.doc, measure]);
+  const measureText = useMemo(() => props.measure ?? createDefaultTextMeasure(), [props.measure]);
+  const { layout, measure } = useMemo(() => canvasLayout(state.doc, measureText), [state.doc, measureText]);
   const pageKey = JSON.stringify(props.page ?? {});
   const previousPage = useRef(pageKey);
   const inputKey = JSON.stringify([props.docId, pageKey, props.model.html, props.model.headerText, props.model.footerText]);
@@ -185,17 +221,22 @@ export function UnifiedDocEditorBridge(props: UnifiedDocEditorBridgeProps) {
   let offset = 0;
   const compositionStyle = paragraph?.runs.find(run => { offset += run.text.length; return offset >= state.selection.focus.offset; })?.style;
 
-  return <UnifiedDocCanvas pages={layout.pages} measure={measure} caret={caret ? { pageIndex: caret.pageIndex, ...caret.rect } : null}
+  return <div className={`unified-rich-doc flex flex-col min-w-0 min-h-0 overflow-auto bg-[var(--canvas)] ${props.className ?? ''}`} style={props.style}>
+    <style>{`.unified-rich-doc > div { background: var(--canvas, #ececef) !important; }
+      .unified-rich-doc canvas { box-shadow: 0 1px 3px #00000014, 0 4px 16px #0000000a; }
+      .dark .unified-rich-doc canvas { box-shadow: 0 2px 8px #00000040, 0 8px 24px #00000030; }`}</style>
+    <UnifiedDocCanvas pages={layout.pages} measure={measure} caret={caret ? { pageIndex: caret.pageIndex, ...caret.rect } : null}
     selectionRects={selection.map(r => ({ pageIndex: r.pageIndex, ...r.rect }))} selectedText={getDocBridgeSelectedText(state)}
     compositionStyle={compositionStyle ? { ...compositionStyle, ...state.typingMarks } : undefined}
-    readOnly={props.readOnly} zoom={props.zoom} className={props.className} style={props.style}
+    readOnly={props.readOnly} zoom={props.zoom} padding={12}
+    paintOptions={{ borderColor: '#d4d4d8', headerFooterStyle: { fontFamily: 'sans-serif', fontSize: 12, color: '#52525b' } }}
     onCommitText={text => { if (!props.readOnly) update(insertDocBridgeText(current.current, text)); }}
     onKeyCommand={event => {
       if (props.readOnly) return;
       if (event.command === 'undo' || event.command === 'redo') {
         const next = event.command === 'undo' ? history.current.undo() : history.current.redo();
         if (next) update(next, false);
-      } else update(executeDocBridgeCommand(current.current, event, measure));
+      } else update(executeDocBridgeCommand(current.current, event, measure, layout));
     }}
     onPointerCaret={event => {
       if (props.readOnly) return;
@@ -203,7 +244,8 @@ export function UnifiedDocEditorBridge(props: UnifiedDocEditorBridgeProps) {
       if (!caret) return;
       const anchor = event.phase === 'down' && !event.shiftKey ? caret : current.current.selection.anchor;
       update({ ...current.current, typingMarks: undefined, selection: { anchor, focus: caret } });
-    }} />;
+    }} />
+  </div>;
 }
 
 export default UnifiedDocEditorBridge;

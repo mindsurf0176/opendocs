@@ -23,6 +23,8 @@ export function UnifiedSlideCanvas({ slide, width = 960, height = width * slide.
   const [measuredWidth, setMeasuredWidth] = useState(width);
   const viewportWidth = Math.min(width, measuredWidth), viewportHeight = height * viewportWidth / width;
   const canvas = useRef<HTMLCanvasElement>(null), proxy = useRef<HTMLTextAreaElement>(null);
+  const images = useRef(new Map<string, HTMLImageElement>());
+  const [imageRevision, setImageRevision] = useState(0);
   const composing = useRef(false);
   const drag = useRef<{ id: string; startX: number; startY: number; element: SlideElement; handle?: ResizeHandle; moved: boolean } | null>(null);
   const latest = useRef(slide); latest.current = slide;
@@ -37,13 +39,33 @@ export function UnifiedSlideCanvas({ slide, width = 960, height = width * slide.
     observer.observe(container.current); return () => observer.disconnect();
   }, []);
 
+  useEffect(() => {
+    const cache = images.current;
+    const sources = new Set(slide.elements.flatMap(element => element.imageDataUrl ? [element.imageDataUrl] : []));
+    for (const [source, image] of cache) {
+      if (!sources.has(source)) { image.onload = null; image.onerror = null; cache.delete(source); }
+    }
+    for (const source of sources) {
+      let image = cache.get(source);
+      if (!image) {
+        image = new Image();
+        cache.set(source, image);
+        image.onload = () => setImageRevision(revision => revision + 1);
+        image.src = source;
+      } else if (!image.complete) {
+        image.onload = () => setImageRevision(revision => revision + 1);
+      }
+    }
+    return () => { for (const image of cache.values()) { image.onload = null; image.onerror = null; } };
+  }, [slide]);
+
   function update(element: SlideElement) {
     const current = latest.current;
     const next = { ...current, elements: current.elements.map(e => e.id === element.id ? element : e) };
     latest.current = next; onChange?.(next);
   }
   function beginEdit(element: SlideElement) {
-    if (readOnly || element.kind === 'table') return;
+    if (readOnly || element.kind === 'table' || element.kind === 'image') return;
     setSelectedId(element.id); setDraft(element.text ?? ''); setEditing(true);
     if (proxy.current) { proxy.current.value = element.text ?? ''; proxy.current.focus({ preventScroll: true }); proxy.current.setSelectionRange(proxy.current.value.length, proxy.current.value.length); }
   }
@@ -59,12 +81,14 @@ export function UnifiedSlideCanvas({ slide, width = 960, height = width * slide.
     canvas.current.width = Math.round(viewportWidth * dpr); canvas.current.height = Math.round(viewportHeight * dpr);
     ctx.setTransform(dpr * scaleX, 0, 0, dpr * scaleY, 0, 0);
     ctx.fillStyle = slide.background ?? '#ffffff'; ctx.fillRect(0, 0, slide.width, slide.height);
-    const drawText = (text: string, x: number, y: number, w: number, h: number, style: EngineTextStyle, padding: number) => {
+    const drawText = (text: string, x: number, y: number, w: number, h: number, style: EngineTextStyle & { align?: 'left' | 'center' | 'right' }, padding: number) => {
       ctx.save(); ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
       ctx.font = font(style); ctx.fillStyle = style.color ?? '#18181b'; ctx.textBaseline = 'top';
+      ctx.textAlign = style.align ?? 'left';
+      const textX = style.align === 'center' ? x + w / 2 : style.align === 'right' ? x + w - padding : x + padding;
       const lines = wrapSlideText(text, Math.max(0, w - padding * 2), value => ctx.measureText(value).width, style);
       const lineHeight = style.fontSize * 1.25;
-      lines.forEach((line, i) => ctx.fillText(line, x + padding, y + padding + i * lineHeight));
+      lines.forEach((line, i) => ctx.fillText(line, textX, y + padding + i * lineHeight));
       ctx.restore();
     };
     for (const element of slide.elements) {
@@ -72,10 +96,29 @@ export function UnifiedSlideCanvas({ slide, width = 960, height = width * slide.
       ctx.save(); ctx.translate(e.x + e.w / 2, e.y + e.h / 2); ctx.rotate((e.rotation ?? 0) * Math.PI / 180); ctx.translate(-e.w / 2, -e.h / 2);
       ctx.beginPath();
       if (e.shape === 'ellipse') ctx.ellipse(e.w / 2, e.h / 2, Math.max(0, e.w / 2), Math.max(0, e.h / 2), 0, 0, Math.PI * 2);
+      else if (e.shape === 'roundRect') {
+        const radius = Math.max(0, Math.min(12, e.w / 2, e.h / 2));
+        if (typeof ctx.roundRect === 'function') ctx.roundRect(0, 0, e.w, e.h, radius);
+        else {
+          ctx.moveTo(radius, 0);
+          ctx.arcTo(e.w, 0, e.w, e.h, radius);
+          ctx.arcTo(e.w, e.h, 0, e.h, radius);
+          ctx.arcTo(0, e.h, 0, 0, radius);
+          ctx.arcTo(0, 0, e.w, 0, radius);
+          ctx.closePath();
+        }
+      }
       else ctx.rect(0, 0, e.w, e.h);
       if (e.fill || e.style?.backgroundColor) { ctx.fillStyle = e.fill ?? e.style?.backgroundColor ?? '#fff'; ctx.fill(); }
       if (e.stroke) { ctx.strokeStyle = e.stroke; ctx.lineWidth = 1; ctx.stroke(); }
-      if (e.kind === 'table') {
+      if (e.kind === 'image') {
+        const image = e.imageDataUrl ? images.current.get(e.imageDataUrl) : undefined;
+        if (image?.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
+          const scale = Math.min(e.w / image.naturalWidth, e.h / image.naturalHeight);
+          const w = image.naturalWidth * scale, h = image.naturalHeight * scale;
+          ctx.drawImage(image, (e.w - w) / 2, (e.h - h) / 2, w, h);
+        }
+      } else if (e.kind === 'table') {
         const rows = e.rows ?? [], cols = Math.max(0, ...rows.map(row => row.length));
         if (rows.length && cols) rows.forEach((row, r) => {
           for (let c = 0; c < cols; c++) {
@@ -97,7 +140,7 @@ export function UnifiedSlideCanvas({ slide, width = 960, height = width * slide.
     ctx.strokeStyle = '#db2777'; ctx.lineWidth = 1 / scaleX; ctx.setLineDash([4 / scaleX, 3 / scaleX]);
     for (const guide of guides) { ctx.beginPath(); if (guide.axis === 'x') { ctx.moveTo(guide.position, 0); ctx.lineTo(guide.position, slide.height); } else { ctx.moveTo(0, guide.position); ctx.lineTo(slide.width, guide.position); } ctx.stroke(); }
     ctx.setLineDash([]);
-  }, [slide, viewportWidth, viewportHeight, scaleX, scaleY, selected, selectedId, editing, draft, guides, readOnly]);
+  }, [slide, viewportWidth, viewportHeight, scaleX, scaleY, selected, selectedId, editing, draft, guides, readOnly, imageRevision]);
 
   const style = { ...defaultSlideTextStyle, ...selected?.style };
   return <div ref={container} style={{ position: 'relative', width, aspectRatio: `${width} / ${height}`, maxWidth: '100%', overflow: 'hidden', background: '#fff' }}>
@@ -152,7 +195,9 @@ export function UnifiedSlideCanvas({ slide, width = 960, height = width * slide.
       style={{ position: 'absolute', left: `${(selected?.x ?? 0) / slide.width * 100}%`, top: `${(selected?.y ?? 0) / slide.height * 100}%`,
         width: `${(selected?.w ?? 1) / slide.width * 100}%`, height: `${(selected?.h ?? 1) / slide.height * 100}%`,
         opacity: 0, pointerEvents: editing ? 'auto' : 'none', caretColor: 'transparent', resize: 'none', boxSizing: 'border-box',
-        margin: 0, border: 0, padding: (selected?.padding ?? 6) * scaleX, font: font({ ...style, fontSize: style.fontSize * scaleX }), lineHeight: 1.25,
+        margin: 0, border: 0, padding: (selected?.padding ?? 6) * scaleX,
+        fontFamily: style.fontFamily, fontSize: style.fontSize * scaleX, fontWeight: style.bold ? 'bold' : 'normal', fontStyle: style.italic ? 'italic' : 'normal',
+        lineHeight: 1.25, textAlign: style.align ?? 'left',
         transform: `rotate(${selected?.rotation ?? 0}deg)`, transformOrigin: 'center' }}
       tabIndex={editing ? 0 : -1} />
   </div>;

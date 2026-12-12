@@ -12,16 +12,16 @@ export interface SheetAdapterOptions {
 }
 
 export interface EngineSheetData {
-  // Freeze metadata is retained for consumers; the current canvas only freezes index headers.
   grid: SheetGrid & { frozenRows: number; frozenCols: number };
-  cells: Record<string, SheetCell & { style?: SheetCell['style'] & { align?: 'left' | 'center' | 'right' } }>;
+  cells: Record<string, SheetCell>;
 }
 
 /** Adapt sparse model cells to the canvas's A1 display-cell contract. */
 export function workbookSheetToEngineGrid(sheet: SheetData, options: SheetAdapterOptions = {}): EngineSheetData {
   // Older SheetData contracts have no rowHeights field. Accept it structurally without
   // changing or discarding the caller's model; all dimensions are already CSS pixels.
-  const rowHeights = (sheet as SheetData & { rowHeights?: Record<number, number> }).rowHeights;
+  const extended = sheet as SheetData & { rowHeights?: Record<number, number>; frozenRows?: number; frozenCols?: number };
+  const rowHeights = extended.rowHeights;
   const dimension = (value: number | undefined, fallback: number) =>
     value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
   const freezeCount = (value: number, count: number) =>
@@ -32,8 +32,8 @@ export function workbookSheetToEngineGrid(sheet: SheetData, options: SheetAdapte
     merges: sheet.merges?.map(merge => ({
       startRow: merge.sRow, startCol: merge.sCol, endRow: merge.eRow, endCol: merge.eCol,
     })),
-    frozenRows: freezeCount(options.frozenRows ?? (sheet.freezeTopRow ? 1 : 0), sheet.rowCount),
-    frozenCols: freezeCount(options.frozenCols ?? 0, sheet.colCount),
+    frozenRows: freezeCount(options.frozenRows ?? extended.frozenRows ?? (sheet.freezeTopRow ? 1 : 0), sheet.rowCount),
+    frozenCols: freezeCount(options.frozenCols ?? extended.frozenCols ?? 0, sheet.colCount),
   };
   const cells: EngineSheetData['cells'] = {};
   for (const [key, cell] of Object.entries(sheet.cells)) {

@@ -44,6 +44,7 @@ import {
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
 import { XlsxWysiwygOverlay } from '../components/XlsxWysiwygOverlay';
+import { UnifiedSheetEditorBridge } from '../engine/adapters/UnifiedSheetEditorBridge';
 
 interface SpreadsheetEditorProps {
   docId: string;
@@ -86,6 +87,10 @@ export function SpreadsheetEditor({
   onFindOpenChange,
 }: SpreadsheetEditorProps) {
   const [layoutDocId, setLayoutDocId] = useState<string | null>(null);
+  const [canvasDocId, setCanvasDocId] = useState<string | null>(null);
+  const canvasActive = canvasDocId === docId && !findOpen;
+  const canvasBodyRef = useRef<HTMLDivElement>(null);
+  const [canvasSize, setCanvasSize] = useState({ width: 800, height: 480 });
   const layoutBytes = format === 'xlsx' ? model.originalBytes : undefined;
   const layoutActive = layoutDocId === docId && Boolean(layoutBytes) && !findOpen;
   const history = useUndoHistory(
@@ -97,8 +102,18 @@ export function SpreadsheetEditor({
   );
 
   useEffect(() => {
-    if (findOpen) setLayoutDocId(null);
+    if (findOpen) { setLayoutDocId(null); setCanvasDocId(null); }
   }, [findOpen]);
+  useEffect(() => {
+    const body = canvasBodyRef.current;
+    if (!canvasActive || !body) return;
+    const measure = () => setCanvasSize({ width: Math.max(1, body.clientWidth), height: Math.max(1, body.clientHeight - 32) });
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [canvasActive]);
   const sheetIdx = Math.min(model.activeSheetIndex, Math.max(0, model.sheets.length - 1));
   const sheet = model.sheets[sheetIdx];
 
@@ -169,7 +184,7 @@ export function SpreadsheetEditor({
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [sheetIdx, layoutActive]);
+  }, [sheetIdx, layoutActive, canvasActive]);
 
   // Precompute non-empty evaluated cell values once per sheet/workbook change
   const evaluatedMap = useMemo(() => {
@@ -765,14 +780,15 @@ export function SpreadsheetEditor({
   const topSpacerH = useVirtual ? Math.max(0, visStart - bodyMinRow) * ROW_HEIGHT : 0;
   const bottomSpacerH = useVirtual ? Math.max(0, sheet.rowCount - 1 - visEnd) * ROW_HEIGHT : 0;
 
-  const switchToEdit = () => setLayoutDocId(null);
-  const modeSwitcher = layoutBytes && (
+  const switchToEdit = () => { setLayoutDocId(null); setCanvasDocId(null); };
+  const modeSwitcher = (
     <div role="group" aria-label="XLSX 보기 모드"
       className="inline-flex items-center p-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] shrink-0">
-      <button type="button" aria-pressed={layoutActive} data-testid="xlsx-mode-layout"
+      {layoutBytes && <button type="button" aria-pressed={layoutActive} data-testid="xlsx-mode-layout"
         className={`toolbar-seg ${layoutActive ? 'active' : ''}`}
         onClick={() => {
           setLayoutDocId(docId);
+          setCanvasDocId(null);
           setSearchQuery('');
           setEditing(false);
           setRenamingSheetIdx(null);
@@ -780,13 +796,62 @@ export function SpreadsheetEditor({
           onFindOpenChange(false);
         }}>
         <Eye className="w-3.5 h-3.5" /> 원본 양식
-      </button>
-      <button type="button" aria-pressed={!layoutActive} data-testid="xlsx-mode-edit"
-        className={`toolbar-seg ${!layoutActive ? 'active' : ''}`} onClick={switchToEdit}>
+      </button>}
+      <button type="button" aria-pressed={!layoutActive && !canvasActive} data-testid="xlsx-mode-edit"
+        className={`toolbar-seg ${!layoutActive && !canvasActive ? 'active' : ''}`} onClick={switchToEdit}>
         <Edit3 className="w-3.5 h-3.5" /> 셀 편집
+      </button>
+      <button type="button" aria-pressed={canvasActive} data-testid="xlsx-mode-canvas"
+        className={`toolbar-seg ${canvasActive ? 'active' : ''}`} onClick={() => {
+          setCanvasDocId(docId);
+          setLayoutDocId(null);
+          setSearchQuery('');
+          setEditing(false);
+          setRenamingSheetIdx(null);
+          onFindOpenChange(false);
+        }}>
+        <PanelTop className="w-3.5 h-3.5" /> 통합 Canvas
       </button>
     </div>
   );
+
+  if (canvasActive) {
+    return (
+      <div className="flex flex-col h-full min-h-0 min-w-0 bg-[var(--surface)]">
+        <div className="editor-subbar flex items-center gap-1.5 px-3 py-1.5 border-b border-[var(--border)] overflow-x-auto shrink-0">
+          {modeSwitcher}
+          <div className="toolbar-divider" />
+          <button type="button" onClick={history.undo} disabled={!history.canUndo}
+            className="toolbar-icon-btn disabled:opacity-35" aria-label="실행 취소" title="실행 취소 (Cmd/Ctrl+Z)">
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button type="button" onClick={history.redo} disabled={!history.canRedo}
+            className="toolbar-icon-btn disabled:opacity-35" aria-label="다시 실행" title="다시 실행 (Cmd/Ctrl+Shift+Z)">
+            <Redo2 className="w-4 h-4" />
+          </button>
+        </div>
+        <div ref={canvasBodyRef} className="flex-1 min-h-0 min-w-0 overflow-hidden [&_form]:flex [&_form]:items-center [&_form]:gap-2 [&_form]:h-8 [&_form]:px-2 [&_form]:border-b [&_form]:border-[var(--border)] [&_form_input]:flex-1 [&_form_input]:min-w-0"
+          onKeyDown={event => {
+            // The canvas keeps keyboard focus on a textarea even outside editing.
+            if (event.target instanceof HTMLTextAreaElement && event.target.style.opacity === '0' && (event.metaKey || event.ctrlKey)) {
+              const key = event.key.toLowerCase();
+              if (key === 'z' || key === 'y') {
+                event.preventDefault(); event.stopPropagation();
+                if (key === 'y' || event.shiftKey) history.redo(); else history.undo();
+              }
+            }
+          }}>
+          <UnifiedSheetEditorBridge key={docId} model={model} onChange={history.push} width={canvasSize.width} height={canvasSize.height} />
+        </div>
+        <div className="flex items-center gap-1 px-2 py-1 border-t border-[var(--border)] bg-[var(--surface-muted)] overflow-x-auto shrink-0">
+          {model.sheets.map((item, index) => (
+            <button key={item.id} type="button" aria-pressed={index === sheetIdx}
+              className={`toolbar-seg ${index === sheetIdx ? 'active' : ''}`} onClick={() => onSelectSheet(index)}>{item.name}</button>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   if (layoutActive && layoutBytes) {
     return (

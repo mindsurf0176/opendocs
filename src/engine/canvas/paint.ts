@@ -55,6 +55,8 @@ export function paintPage(ctx: CanvasRenderingContext2D, page: LayoutPageBox, op
     for (const rect of options.selectionRects ?? []) ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
 
     ctx.textBaseline = 'alphabetic';
+    // Alignment (including expanded justify gaps) lives in layout run coordinates.
+    // Applying Canvas textAlign again would offset both text and its caret.
     ctx.textAlign = 'left';
     for (const line of page.lines) for (const run of line.runs) {
       ctx.font = canvasFont(run.style);
@@ -73,8 +75,14 @@ export function paintPage(ctx: CanvasRenderingContext2D, page: LayoutPageBox, op
     ctx.font = canvasFont(furniture);
     ctx.fillStyle = furniture.color ?? '#6b7280';
     ctx.textAlign = 'center';
-    if (page.headerText) ctx.fillText(page.headerText, page.width / 2, furniture.fontSize + 16);
-    if (page.footerText) ctx.fillText(page.footerText, page.width / 2, page.height - 16);
+    const paintFurniture = (text: string, baseline: number) => {
+      // Keep long furniture inside the paper without changing short-text metrics.
+      const width = Math.max(1, page.width - 32);
+      if (ctx.measureText(text).width > width) ctx.fillText(text, page.width / 2, baseline, width);
+      else ctx.fillText(text, page.width / 2, baseline);
+    };
+    if (page.headerText) paintFurniture(page.headerText, furniture.fontSize + 16);
+    if (page.footerText) paintFurniture(page.footerText, page.height - 16);
     ctx.textAlign = 'left';
 
     if (options.composition) {
