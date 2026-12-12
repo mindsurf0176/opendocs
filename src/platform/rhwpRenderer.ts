@@ -319,3 +319,18 @@ export async function loadHangulPrintLayout(bytes: Uint8Array, signal?: AbortSig
     throw error;
   }
 }
+
+/** Converts legacy binary .hwp bytes to .hwpx in-browser via @rhwp/core so layout edits can patch XML cleanly. */
+export async function convertHwpToHwpxViaRhwp(hwpBytes: Uint8Array): Promise<Uint8Array | null> {
+  try {
+    const { HwpDocument } = await ensureRhwpReady();
+    const doc = new HwpDocument(hwpBytes);
+    try {
+      return doc.exportHwpx();
+    } finally {
+      doc.free();
+    }
+  } catch {
+    return null;
+  }
+}

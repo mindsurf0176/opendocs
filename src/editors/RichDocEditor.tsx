@@ -48,7 +48,8 @@ import {
 import type { DocumentFormat, RichDocumentModel } from '../types/document';
 import { serializeHwpx } from '../formats/hwpx';
 import { serializeDocx } from '../formats/docx';
-import { buildRichInPlaceOps, createRichBaseline, patchRichDocumentInPlace } from '../formats/richInPlaceDiff';
+import { buildRichInPlacePlan, createRichBaseline, patchRichDocumentInPlace } from '../formats/richInPlaceDiff';
+import { convertHwpToHwpxViaRhwp } from '../platform/rhwpRenderer';
 import { HangulLayoutView } from '../components/HangulLayoutView';
 import { OfficeLayoutView } from '../components/OfficeLayoutView';
 import { FindBar } from '../components/FindBar';
@@ -177,14 +178,16 @@ export function RichDocEditor({
   const isDocxLayoutActive = canViewDocxLayout && viewMode === 'layout' && !findOpen;
   const isLayoutActive = isHangulLayoutActive || isDocxLayoutActive;
   const ignoredLayoutTexts = useMemo(() => [model.headerText ?? '', model.footerText ?? ''], [model.headerText, model.footerText]);
+  const hwpHwpxCacheRef = useRef<{ docId: string; source: Uint8Array; hwpxBytes: Uint8Array } | null>(null);
   const canSaveInPlace = useMemo(
     () =>
       Boolean(
         model.originalBytes &&
           model.originalBaseline &&
-          (format === 'docx' || format === 'hwpx') &&
-          model.originalFormat === format &&
-          buildRichInPlaceOps(model, model.originalBaseline) !== null,
+          ((format === 'docx' && model.originalFormat === 'docx') ||
+            ((format === 'hwpx' || format === 'hwp') &&
+              (model.originalFormat === 'hwpx' || model.originalFormat === 'hwp'))) &&
+          buildRichInPlacePlan(model, model.originalBaseline) !== null,
       ),
     [
       model.html,
@@ -243,6 +246,18 @@ export function RichDocEditor({
   }, [canViewDocxLayout, findOpen]);
 
   useEffect(() => {
+    if (!editor) return;
+    if (lastDocIdRef.current !== docId) {
+      lastDocIdRef.current = docId;
+      editor.commands.setContent(model.html, false);
+      return;
+    }
+    if (model.html !== editor.getHTML()) {
+      editor.commands.setContent(model.html, false);
+    }
+  }, [docId, editor, model.html, viewMode]);
+
+  useEffect(() => {
     if (previewBaseline.current.docId !== docId) previewBaseline.current = { docId, model };
     if (!isLayoutActive) return;
     if (!dirty && model.originalBytes) {
@@ -253,11 +268,26 @@ export function RichDocEditor({
     }
     let cancelled = false;
     const render = () => {
-      void serializeLiveLayout(model, previewBaseline.current.model).then((bytes) => {
+      void (async () => {
+        let baseOverride: Uint8Array | undefined;
+        if (model.originalFormat === 'hwp' && model.originalBytes) {
+          const cached = hwpHwpxCacheRef.current;
+          if (cached && cached.docId === docId && cached.source === model.originalBytes) {
+            baseOverride = cached.hwpxBytes;
+          } else {
+            const converted = await convertHwpToHwpxViaRhwp(model.originalBytes);
+            if (cancelled) return;
+            if (converted) {
+              hwpHwpxCacheRef.current = { docId, source: model.originalBytes, hwpxBytes: converted };
+              baseOverride = converted;
+            }
+          }
+        }
+        const bytes = await serializeLiveLayout(model, previewBaseline.current.model, baseOverride);
         if (cancelled) return;
         setEditedPreviewBytes(bytes);
         setPreviewError('');
-      }).catch((error: unknown) => {
+      })().catch((error: unknown) => {
         if (!cancelled) setPreviewError(error instanceof Error ? error.message : '편집 양식 생성 실패');
       });
     };
@@ -270,18 +300,6 @@ export function RichDocEditor({
       window.removeEventListener('opendocs:flush-layout', flush);
     };
   }, [docId, isLayoutActive, dirty, model, editor]);
-
-  useEffect(() => {
-    if (!editor) return;
-    if (lastDocIdRef.current !== docId) {
-      lastDocIdRef.current = docId;
-      editor.commands.setContent(model.html, false);
-      return;
-    }
-    if (model.html !== editor.getHTML()) {
-      editor.commands.setContent(model.html, false);
-    }
-  }, [docId, editor, model.html, viewMode]);
 
   const handleImagePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -1167,16 +1185,27 @@ export function RichDocEditor({
 /** Keep the original archive for uniquely addressable text-only edits. Structural and
  * formatting edits use the existing source-aware serializer, with the original ZIP retained.
  */
-export async function serializeLiveLayout(model: RichDocumentModel, baseline: RichDocumentModel): Promise<Uint8Array> {
-  const options = { headerText: model.headerText, footerText: model.footerText,
-    originalBytes: model.originalFormat === baseline.originalFormat ? baseline.originalBytes : model.originalBytes };
-  if (options.originalBytes && (model.originalFormat === 'docx' || model.originalFormat === 'hwpx')) {
+export async function serializeLiveLayout(
+  model: RichDocumentModel,
+  baseline: RichDocumentModel,
+  hwpBaseHwpxBytes?: Uint8Array,
+): Promise<Uint8Array> {
+  const effectiveFormat = model.originalFormat === 'hwp' ? 'hwpx' : model.originalFormat;
+  const baseBytes =
+    hwpBaseHwpxBytes ??
+    (model.originalFormat === baseline.originalFormat ? baseline.originalBytes : model.originalBytes);
+  const options = {
+    headerText: model.headerText,
+    footerText: model.footerText,
+    originalBytes: baseBytes,
+  };
+  if (options.originalBytes && (effectiveFormat === 'docx' || effectiveFormat === 'hwpx')) {
     const result = await patchRichDocumentInPlace(
-      { ...model, originalBytes: options.originalBytes },
+      { ...model, originalFormat: effectiveFormat, originalBytes: options.originalBytes },
       createRichBaseline(baseline),
-      model.originalFormat,
+      effectiveFormat,
     );
     if (result) return result.bytes;
   }
-  return model.originalFormat === 'docx' ? serializeDocx(model.html, options) : serializeHwpx(model.html, options);
+  return effectiveFormat === 'docx' ? serializeDocx(model.html, options) : serializeHwpx(model.html, options);
 }

@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { openDocumentFromBytes, serializeDocumentToBytes } from '../index';
 import { serializeDocx } from '../docx';
+import { Document, Packer, Paragraph, Table, TableCell, TableRow, VerticalMergeType } from 'docx';
 import { serializeHwpx } from '../hwpx';
-import { buildRichInPlaceOps } from '../richInPlaceDiff';
+import { buildRichInPlaceOps, buildRichInPlacePlan } from '../richInPlaceDiff';
 
 describe('DOCX / HWPX lossless in-place save via serializeDocumentToBytes', () => {
   it('preserves DOCX borders, shading, custom XML parts, and patches duplicate table cells by address', async () => {
@@ -171,5 +172,158 @@ describe('DOCX / HWPX lossless in-place save via serializeDocumentToBytes', () =
       { op: 'set_header', text: '새 머리글' },
       { op: 'set_footer', text: '새 바닥글' },
     ]);
+  });
+
+  it('patches empty cells, cleared text, duplicate/short paragraphs, lists, multiline cells, Enter/Backspace, and TipTap HTML on DOCX', async () => {
+    const baseBytes = await serializeDocx(
+      '<p>비고</p><p>비고</p><p>일정 안내</p><p>일</p><ul><li>항목1</li><li>항목2</li></ul><table><tbody><tr><td></td><td>지울칸</td></tr></tbody></table><p>지울문단</p>',
+    );
+    const zip = await JSZip.loadAsync(baseBytes);
+    const docXml = await zip.file('word/document.xml')!.async('string');
+    const customXml = docXml.replace(
+      '<w:tblPr>',
+      '<w:tblPr><w:tblBorders><w:top w:val="double" w:sz="12" w:color="112233"/></w:tblBorders>',
+    );
+    zip.file('word/document.xml', customXml);
+    zip.file(
+      'word/comments.xml',
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="1" w:author="QA"><w:p><w:r><w:t>DOCX 보존 주석</w:t></w:r></w:p></w:comment></w:comments>',
+    );
+    const originalBytes = await zip.generateAsync({ type: 'uint8array' });
+    const opened = await openDocumentFromBytes('rich-cases.docx', originalBytes, { forceFormat: 'docx' });
+    expect(opened.payload.kind).toBe('rich');
+    if (opened.payload.kind !== 'rich') return;
+
+    // Simulate TipTap normalized HTML + edits: colgroup, colspan=1, trailingBreak, empty->text, text->empty, duplicate/short substring, list edit, multiline cell, Enter insert, Backspace delete.
+    const tiptapHtml =
+      '<p>비고</p>' +
+      '<p>둘째 비고 수정</p>' +
+      '<p>추가 삽입 문단</p>' +
+      '<p>일정 안내</p>' +
+      '<p>하루</p>' +
+      '<ul><li><p>항목1</p></li><li><p>항목2 수정</p></li></ul>' +
+      '<table><colgroup><col><col></colgroup><tbody><tr><td colspan="1" rowspan="1"><p>빈셀 입력완료<br>둘째줄</p></td><td colspan="1" rowspan="1"><p><br class="ProseMirror-trailingBreak"></p></td></tr></tbody></table>';
+
+    expect(buildRichInPlacePlan({ html: tiptapHtml }, opened.payload.data.originalBaseline!)).not.toBeNull();
+
+    const saved = await serializeDocumentToBytes(
+      {
+        ...opened,
+        dirty: true,
+        payload: {
+          kind: 'rich',
+          data: { ...opened.payload.data, html: tiptapHtml },
+        },
+      },
+      'docx',
+    );
+    const savedZip = await JSZip.loadAsync(saved.bytes);
+    const savedXml = await savedZip.file('word/document.xml')!.async('string');
+    const savedComments = await savedZip.file('word/comments.xml')?.async('string');
+
+    expect(savedXml).toContain('w:val="double"');
+    expect(savedXml).toContain('w:color="112233"');
+    expect(savedComments).toContain('DOCX 보존 주석');
+
+    const reopened = await openDocumentFromBytes('saved.docx', saved.bytes, { forceFormat: 'docx' });
+    expect(reopened.payload.kind).toBe('rich');
+    if (reopened.payload.kind !== 'rich') return;
+    expect(reopened.payload.data.html).toContain('둘째 비고 수정');
+    expect(reopened.payload.data.html).toContain('추가 삽입 문단');
+    expect(reopened.payload.data.html).toContain('일정 안내');
+    expect(reopened.payload.data.html).toContain('하루');
+    expect(reopened.payload.data.html).toContain('항목2 수정');
+    expect(reopened.payload.data.html).toContain('빈셀 입력완료');
+    expect(reopened.payload.data.html).toContain('둘째줄');
+    expect(reopened.payload.data.html).not.toContain('지울칸');
+    expect(reopened.payload.data.html).not.toContain('지울문단');
+  });
+
+  it('patches empty cells, duplicate/short paragraphs, Enter/Backspace, and TipTap HTML on HWPX while preserving secPr and customMeta', async () => {
+    const baseBytes = await serializeHwpx(
+      '<p>메모</p><p>메모</p><p>지울줄</p><table><tbody><tr><td></td><td>기존</td></tr></tbody></table><p>끝</p>',
+    );
+    const zip = await JSZip.loadAsync(baseBytes);
+    zip.file('Contents/customMeta.xml', '<meta preserve="true">hancom-rich</meta>');
+    zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
+    const originalBytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+
+    const opened = await openDocumentFromBytes('rich-cases.hwpx', originalBytes, { forceFormat: 'hwpx' });
+    expect(opened.payload.kind).toBe('rich');
+    if (opened.payload.kind !== 'rich') return;
+
+    const tiptapHtml =
+      '<p>메모</p>' +
+      '<p>둘째 메모 수정</p>' +
+      '<table><colgroup><col><col></colgroup><tbody><tr><th colspan="1" rowspan="1"><p>빈셀 채움</p></th><th colspan="1" rowspan="1"><p><br class="ProseMirror-trailingBreak"></p></th></tr></tbody></table>' +
+      '<p>끝</p>' +
+      '<p>엔터로 추가</p>';
+
+    const saved = await serializeDocumentToBytes(
+      {
+        ...opened,
+        dirty: true,
+        payload: { kind: 'rich', data: { ...opened.payload.data, html: tiptapHtml } },
+      },
+      'hwpx',
+    );
+    const savedZip = await JSZip.loadAsync(saved.bytes);
+    const savedSec = await savedZip.file('Contents/section0.xml')!.async('string');
+    const savedMeta = await savedZip.file('Contents/customMeta.xml')?.async('string');
+    expect(savedSec).toContain('secPr');
+    expect(savedMeta).toContain('hancom-rich');
+
+    const reopened = await openDocumentFromBytes('saved.hwpx', saved.bytes, { forceFormat: 'hwpx' });
+    expect(reopened.payload.kind).toBe('rich');
+    if (reopened.payload.kind !== 'rich') return;
+    expect(reopened.payload.data.html).toContain('둘째 메모 수정');
+    expect(reopened.payload.data.html).toContain('빈셀 채움');
+    expect(reopened.payload.data.html).toContain('엔터로 추가');
+    expect(reopened.payload.data.html).not.toContain('지울줄');
+    expect(reopened.payload.data.html).not.toContain('기존');
+  });
+
+  it('addresses the right column after a DOCX vMerge continuation cell', async () => {
+    const doc = new Document({
+      sections: [{
+        children: [
+          new Table({
+            rows: [
+              new TableRow({
+                children: [
+                  new TableCell({ verticalMerge: VerticalMergeType.RESTART, children: [new Paragraph('병합묶음')] }),
+                  new TableCell({ children: [new Paragraph('1행 우측')] }),
+                ],
+              }),
+              new TableRow({
+                children: [
+                  new TableCell({ verticalMerge: VerticalMergeType.CONTINUE, children: [new Paragraph('')] }),
+                  new TableCell({ children: [new Paragraph('2행 타깃')] }),
+                ],
+              }),
+            ],
+          }),
+        ],
+      }],
+    });
+    const originalBytes = new Uint8Array(await Packer.toBuffer(doc));
+    const opened = await openDocumentFromBytes('vmerge.docx', originalBytes, { forceFormat: 'docx' });
+    expect(opened.payload.kind).toBe('rich');
+    if (opened.payload.kind !== 'rich') return;
+
+    const editedHtml = opened.payload.data.html.replace('2행 타깃', '2행 정확히 수정');
+    const saved = await serializeDocumentToBytes(
+      {
+        ...opened,
+        dirty: true,
+        payload: { kind: 'rich', data: { ...opened.payload.data, html: editedHtml } },
+      },
+      'docx',
+    );
+    const reopened = await openDocumentFromBytes('saved-vmerge.docx', saved.bytes, { forceFormat: 'docx' });
+    expect(reopened.payload.kind).toBe('rich');
+    if (reopened.payload.kind !== 'rich') return;
+    expect(reopened.payload.data.html).toContain('병합묶음');
+    expect(reopened.payload.data.html).toContain('2행 정확히 수정');
   });
 });

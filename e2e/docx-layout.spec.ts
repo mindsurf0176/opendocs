@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
 import { Document, Footer, Header, Packer, PageBreak, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from 'docx';
+import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 import tauriConfig from '../src-tauri/tauri.conf.json' with { type: 'json' };
 
@@ -127,12 +128,22 @@ test('DOCX original view renders page breaks, headers, footers and table shading
     page.waitForEvent('download', { timeout: 8000 }),
     page.getByRole('button', { name: '다른 이름으로 저장', exact: true }).first().click(),
   ]);
-  expect(await readFile((await editedDownload.path())!)).not.toEqual(docx);
+  const editedBytes = await readFile((await editedDownload.path())!);
+  expect(editedBytes).not.toEqual(docx);
+  const editedZip = await JSZip.loadAsync(editedBytes);
+  const editedHeaderXml = await editedZip.file(/word\/header\d*\.xml/)[0]?.async('string');
+  const editedDocXml = await editedZip.file('word/document.xml')?.async('string');
+  expect(editedHeaderXml).toContain('UPDATED HEADER');
+  expect(editedHeaderXml).toContain('1456B4');
+  expect(editedDocXml).toContain('Edited');
+  expect(editedDocXml).toContain('DCECFB');
   await expect(page.getByTitle('저장되지 않은 변경사항')).toHaveCount(0);
   await layout.click();
   await expect(canvas).toBeVisible();
   await expect(page.getByTestId('docx-layout-view')).toContainText('원본 양식 · 직접 편집');
-  expect((await measurePage()).header).toBe(0);
+  const preservedMetrics = await measurePage();
+  expect(preservedMetrics.header).toBeGreaterThan(20);
+  expect(preservedMetrics.shaded).toBeGreaterThan(20);
   expect(errors).toEqual([]);
   expect(externalRequests).toEqual([]);
 });

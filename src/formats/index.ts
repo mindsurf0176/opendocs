@@ -86,11 +86,15 @@ export async function openDocumentFromBytes(
   }
 
   if (format === 'hwp') {
+    const parsed = parseLegacyHwp(bytes);
     return {
       id,
       name,
       format,
-      payload: { kind: 'rich', data: parseLegacyHwp(bytes) },
+      payload: {
+        kind: 'rich',
+        data: { ...parsed, originalBaseline: createRichBaseline(parsed) },
+      },
       dirty: false,
       updatedAt: Date.now(),
       fileSize: bytes.byteLength,
@@ -217,6 +221,24 @@ export async function serializeDocumentToBytes(
           'hwpx',
         );
         if (patched) return { bytes: patched.bytes, actualFormat: 'hwpx' };
+      }
+      if (
+        doc.payload.data.originalFormat === 'hwp' &&
+        doc.payload.data.originalBytes &&
+        doc.payload.data.originalBaseline &&
+        typeof window !== 'undefined'
+      ) {
+        const { convertHwpToHwpxViaRhwp } = await import('../platform/rhwpRenderer');
+        const baseHwpx = await convertHwpToHwpxViaRhwp(doc.payload.data.originalBytes);
+        if (baseHwpx) {
+          const patched = await patchRichDocumentInPlace(
+            { ...doc.payload.data, originalFormat: 'hwpx', originalBytes: baseHwpx },
+            doc.payload.data.originalBaseline,
+            'hwpx',
+          );
+          if (patched) return { bytes: patched.bytes, actualFormat: 'hwpx' };
+          return { bytes: baseHwpx, actualFormat: 'hwpx' };
+        }
       }
       return { bytes: await serializeHwpx(doc.payload.data.html, hfOpts), actualFormat: 'hwpx' };
     }
