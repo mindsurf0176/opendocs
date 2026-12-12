@@ -320,7 +320,7 @@ export function HangulLayoutView({
                 }`}
                 aria-label={`${page.pageNumber}페이지`}
               >
-                <div dangerouslySetInnerHTML={{ __html: page.svg }} />
+                <div className="hangul-svg-inner" dangerouslySetInnerHTML={{ __html: page.svg }} />
                 {editor && <HangulLivePage editor={editor} svg={page.svg} width={page.width}
                   scale={scale} ignoredTexts={ignoredTexts} precedingText={pages.slice(0, page.pageIndex).map((p) => p.plainText).join('')} />}
               </div>
