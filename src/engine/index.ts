@@ -14,6 +14,7 @@ export * from './core';
 export * from './canvas';
 export * from './sheet';
 export * from './slide';
+export * from './adapters';
 
 /**
  * Tracks modified block IDs so format serializers can splice only dirty blocks
