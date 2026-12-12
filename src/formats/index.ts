@@ -13,6 +13,7 @@ import {
 } from './spreadsheet';
 import { parsePptx, serializePptx } from './pptx';
 import { createBlankPdfBytes, parsePdf, serializePdf } from './pdf';
+import { createRichBaseline, patchRichDocumentInPlace } from './richInPlaceDiff';
 
 export function makeDocId(): string {
   return `doc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -47,7 +48,8 @@ export async function openDocumentFromBytes(
   }
 
   if (format === 'docx') {
-    const data = await parseDocx(bytes);
+    const parsed = await parseDocx(bytes);
+    const data = { ...parsed, originalBaseline: createRichBaseline(parsed) };
     return {
       id,
       name,
@@ -65,7 +67,8 @@ export async function openDocumentFromBytes(
   }
 
   if (format === 'hwpx') {
-    const data = await parseHwpx(bytes);
+    const parsed = await parseHwpx(bytes);
+    const data = { ...parsed, originalBaseline: createRichBaseline(parsed) };
     return {
       id,
       name,
@@ -207,12 +210,28 @@ export async function serializeDocumentToBytes(
       originalBytes: canPreserveOriginal ? doc.payload.data.originalBytes : undefined,
     };
     if (fmt === 'hwpx' || fmt === 'hwp') {
+      if (canPreserveOriginal && doc.payload.data.originalBaseline) {
+        const patched = await patchRichDocumentInPlace(
+          doc.payload.data,
+          doc.payload.data.originalBaseline,
+          'hwpx',
+        );
+        if (patched) return { bytes: patched.bytes, actualFormat: 'hwpx' };
+      }
       return { bytes: await serializeHwpx(doc.payload.data.html, hfOpts), actualFormat: 'hwpx' };
     }
     if (fmt === 'markdown' || fmt === 'text') {
       const tmp = new DOMParser().parseFromString(doc.payload.data.html, 'text/html');
       const plain = tmp.body.textContent ?? '';
       return { bytes: new TextEncoder().encode(plain), actualFormat: fmt };
+    }
+    if (canPreserveOriginal && doc.payload.data.originalBaseline) {
+      const patched = await patchRichDocumentInPlace(
+        doc.payload.data,
+        doc.payload.data.originalBaseline,
+        'docx',
+      );
+      if (patched) return { bytes: patched.bytes, actualFormat: 'docx' };
     }
     return { bytes: await serializeDocx(doc.payload.data.html, hfOpts), actualFormat: 'docx' };
   }

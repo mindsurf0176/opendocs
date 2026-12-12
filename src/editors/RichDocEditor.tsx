@@ -49,7 +49,7 @@ import {
 import type { DocumentFormat, RichDocumentModel } from '../types/document';
 import { serializeHwpx } from '../formats/hwpx';
 import { serializeDocx } from '../formats/docx';
-import { patchDocxInPlace, patchHwpxInPlace } from '../formats/inPlaceXml';
+import { createRichBaseline, patchRichDocumentInPlace } from '../formats/richInPlaceDiff';
 import { HangulLayoutView } from '../components/HangulLayoutView';
 import { OfficeLayoutView } from '../components/OfficeLayoutView';
 import { FindBar } from '../components/FindBar';
@@ -1125,36 +1125,13 @@ export function RichDocEditor({
 export async function serializeLiveLayout(model: RichDocumentModel, baseline: RichDocumentModel): Promise<Uint8Array> {
   const options = { headerText: model.headerText, footerText: model.footerText,
     originalBytes: model.originalFormat === baseline.originalFormat ? baseline.originalBytes : model.originalBytes };
-  const parse = (html: string) => new DOMParser().parseFromString(html, 'text/html');
-  const before = parse(baseline.html);
-  const after = parse(model.html);
-  const shape = (doc: Document) => {
-    const clone = doc.body.cloneNode(true) as HTMLElement;
-    const walker = doc.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
-    let node = walker.nextNode();
-    while (node) { node.textContent = '#'; node = walker.nextNode(); }
-    return clone.innerHTML;
-  };
-  if (options.originalBytes && model.originalFormat !== 'hwp' && shape(before) === shape(after) &&
-      model.headerText === baseline.headerText && model.footerText === baseline.footerText) {
-    const oldBlocks = Array.from(before.querySelectorAll('p,h1,h2,h3,h4,h5,h6'));
-    const newBlocks = Array.from(after.querySelectorAll('p,h1,h2,h3,h4,h5,h6'));
-    const ops: { op: 'replace_text'; find: string; replace: string; all: false }[] = [];
-    let safe = oldBlocks.length === newBlocks.length;
-    oldBlocks.forEach((block, index) => {
-      const find = block.textContent ?? '';
-      const replace = newBlocks[index]?.textContent ?? '';
-      if (find === replace) return;
-      // replace_text has no paragraph address: reject duplicate/substring collisions.
-      if (!find || (before.body.textContent ?? '').split(find).length !== 2 || /[\r\n]/.test(replace)) safe = false;
-      ops.push({ op: 'replace_text', find, replace, all: false });
-    });
-    if (ops.some((op, index) => ops.some((other, otherIndex) => index !== otherIndex && other.replace.includes(op.find)))) safe = false;
-    if (safe && ops.length) {
-      const patch = model.originalFormat === 'docx' ? patchDocxInPlace : patchHwpxInPlace;
-      const result = await patch(options.originalBytes, ops);
-      if (result && result.log.every((line) => !line.includes('0 hit(s)'))) return result.bytes;
-    }
+  if (options.originalBytes && (model.originalFormat === 'docx' || model.originalFormat === 'hwpx')) {
+    const result = await patchRichDocumentInPlace(
+      { ...model, originalBytes: options.originalBytes },
+      createRichBaseline(baseline),
+      model.originalFormat,
+    );
+    if (result) return result.bytes;
   }
   return model.originalFormat === 'docx' ? serializeDocx(model.html, options) : serializeHwpx(model.html, options);
 }

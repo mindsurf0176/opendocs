@@ -31,6 +31,7 @@ import { getFormatMeta, replaceExtension, suggestEditedCopyName } from './format
 import { convertDocumentToTarget, type ConversionTarget } from './formats/convert';
 import { inspectXlsxSaveStrategy } from './formats/spreadsheet';
 import { createWorkbookBaseline, inspectXlsxPreservedFeatures } from './formats/xlsxInPlace';
+import { createRichBaseline } from './formats/richInPlaceDiff';
 import { extractPdfPagesTextBrowser } from './platform/pdfBrowser';
 import {
   isTauriRuntime,
@@ -417,6 +418,7 @@ export function App() {
                     ...d.payload.data,
                     originalFormat: 'hwpx',
                     originalBytes: new Uint8Array(bytes),
+                    originalBaseline: createRichBaseline(d.payload.data),
                     warnings:
                       d.payload.data.originalFormat === 'hwp' ? [] : d.payload.data.warnings,
                   },
@@ -424,7 +426,11 @@ export function App() {
               } else if (d.payload.kind === 'rich' && actualFormat === 'docx') {
                 nextPayload = {
                   kind: 'rich',
-                  data: { ...d.payload.data, originalBytes: bytes },
+                  data: {
+                    ...d.payload.data,
+                    originalBytes: new Uint8Array(bytes),
+                    originalBaseline: createRichBaseline(d.payload.data),
+                  },
                 };
               } else if (d.payload.kind === 'presentation' && actualFormat === 'pptx') {
                 nextPayload = {

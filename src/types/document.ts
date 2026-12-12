@@ -173,6 +173,12 @@ export interface PdfModel {
 }
 
 // --- Rich document model (DOCX / HWPX / HWP) ---
+export interface RichBaselineSnapshot {
+  html: string;
+  headerText?: string;
+  footerText?: string;
+}
+
 export interface RichDocumentModel {
   html: string;
   headerText?: string;
@@ -181,6 +187,8 @@ export interface RichDocumentModel {
   originalFormat: 'docx' | 'hwpx' | 'hwp';
   /** Original archive bytes retained for source-preserving patch saves */
   originalBytes?: Uint8Array;
+  /** Snapshot of parsed rich document state at open/last-save time for surgical XML diffing */
+  originalBaseline?: RichBaselineSnapshot;
   /** Original OOXML/OWPML features that model-rebuild cannot fully preserve */
   preservedFeatures?: string[];
 }
