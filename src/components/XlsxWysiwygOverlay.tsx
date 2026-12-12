@@ -309,6 +309,11 @@ export function XlsxWysiwygOverlay({ model, onChange, onSelectSheet, onSwitchToE
         const position = address && xlsxCellPosition(address, sheet);
         if (!position) return;
         event.preventDefault(); event.stopPropagation();
+        if (position.row === selected.row && position.col === selected.col) {
+          const value = sheet?.cells[cellKey(position.row, position.col)]?.raw ?? '';
+          editStart.current = value; setDraft(value); setEditing(true);
+          return;
+        }
         setEditing(false); setSelected(position); rootRef.current?.focus();
       }}>
       <div ref={hostRef} className="absolute inset-0" data-testid="xlsx-layout-sheet" />

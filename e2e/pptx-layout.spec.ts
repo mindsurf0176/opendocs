@@ -100,7 +100,7 @@ test('PPTX original view draws masters and charts locally without changing the f
   await page.getByTitle('표 추가').click();
   await expect(page.getByTestId('slide-element').last().locator('tr')).toHaveCount(3);
   await layout.click();
-  await expect(page.getByTestId('pptx-layout-view')).toContainText('텍스트를 두 번 클릭하면 원본 위에서 편집합니다.');
+  await expect(page.getByTestId('pptx-layout-view')).toContainText('텍스트를 눌러 선택하고 한 번 더 누르면 원본 위에서 편집합니다.');
   await page.keyboard.press('ControlOrMeta+z');
   await edit.click();
   await expect(page.getByTestId('slide-element')).toHaveCount(1);

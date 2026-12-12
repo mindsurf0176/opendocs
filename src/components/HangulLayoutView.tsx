@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { Editor } from '@tiptap/react';
 import { DOMSerializer } from '@tiptap/pm/model';
 import { TextSelection } from '@tiptap/pm/state';
@@ -596,8 +597,7 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
       style={{ position: 'absolute', left: box.x, top: box.y, width: Math.max(12, box.right - box.x),
         height: Math.max(14, box.bottom - box.y), pointerEvents: 'auto', cursor: 'text' }}
       onFocus={() => { if (active !== paragraphs[index].pos) setActive(paragraphs[index].pos); }}
-      onMouseDown={(event) => {
-        event.preventDefault();
+      onClick={(event) => {
         const rect = event.currentTarget.getBoundingClientRect();
         const scale = rect.width / Math.max(1, box.right - box.x);
         const x = box.x + (event.clientX - rect.left) / scale;
@@ -610,11 +610,11 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
         const offset = painted ? painted.from + Math.round(Math.min(1, Math.max(0, (x - painted.x) /
           Math.max(1, painted.width))) * (painted.to - painted.from)) : 0;
         caret.current = { anchor: offset, head: offset };
-        setActive(paragraphs[index].pos);
-        requestAnimationFrame(() => {
-          inputRef.current?.focus();
-          if (inputRef.current && caret.current) restoreOffsets(inputRef.current, caret.current.anchor, caret.current.head);
-        });
+        flushSync(() => setActive(paragraphs[index].pos));
+        if (inputRef.current) {
+          inputRef.current.focus();
+          restoreOffsets(inputRef.current, offset, offset);
+        }
       }} />)}
     {paragraph && bounds && <div ref={inputRef} contentEditable suppressContentEditableWarning
       role="textbox" aria-label="원본 문단 편집" aria-multiline="true" data-testid="layout-live-editor"

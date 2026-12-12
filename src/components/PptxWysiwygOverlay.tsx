@@ -338,7 +338,7 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToE
 
   return <div className="flex flex-col flex-1 min-h-0 bg-[var(--canvas)]" data-testid="pptx-layout-view">
     <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border)] text-xs text-[var(--text-secondary)]">
-      <span role="status">{error || (ready ? '텍스트를 두 번 클릭하면 원본 위에서 편집합니다.' : '원본 슬라이드를 불러오는 중…')}</span>
+      <span role="status">{error || (ready ? '텍스트를 눌러 선택하고 한 번 더 누르면 원본 위에서 편집합니다.' : '원본 슬라이드를 불러오는 중…')}</span>
       <div role="group" aria-label="원본 슬라이드 이동" className="flex items-center gap-1">
         <button type="button" className="toolbar-icon-btn" aria-label="이전 슬라이드" disabled={index === 0}
           onClick={() => setIndex(Math.max(0, index - 1))}><ChevronLeft className="w-4 h-4" /></button>
@@ -360,7 +360,10 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToE
             style={{ left: `${item.x}%`, top: `${item.y}%`, width: `${item.w}%`, height: `${item.h}%`,
               transform: `rotate(${item.rotation}deg)`, outline: selected === item.key ? '2px solid var(--accent, #2563eb)' : undefined,
               cursor: 'text' }}
-            onClick={() => { setSelected(item.key); setEditing(false); }}
+            onClick={() => {
+              if (selected === item.key) setEditing(true);
+              else { setSelected(item.key); setEditing(false); }
+            }}
             onDoubleClick={() => { setSelected(item.key); setEditing(true); }}
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === 'F2') { event.preventDefault(); setSelected(item.key); setEditing(true); } }} />)}
           {(ready || hasPaintedRef.current) && editing && target && <textarea key={target.key} autoFocus aria-label="원본 텍스트 편집" data-testid="pptx-layout-text-editor"
