@@ -237,8 +237,9 @@ export function updatePptxTargetModel(model: PresentationModel, target: PptxEdit
   }) })) };
 }
 
-export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToEdit }: {
-  model: PresentationModel; dirty?: boolean; onChange: (model: PresentationModel) => void; onSwitchToEdit: () => void;
+export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSlide, onSwitchToEdit }: {
+  model: PresentationModel; dirty?: boolean; onChange: (model: PresentationModel) => void;
+  onSelectSlide?: (index: number) => void; onSwitchToEdit: () => void;
 }) {
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -253,6 +254,7 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToE
   const [pageSize, setPageSize] = useState({ widthPt: 720, heightPt: 405 });
   const current = useRef(model);
   current.current = model;
+  const lastHandledSlidesRef = useRef(model.slides);
   const change = useRef(onChange);
   change.current = onChange;
   const dirtyRef = useRef(dirty);
@@ -261,6 +263,14 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToE
   const pending = useRef(new Map<string, { target: PptxEditTarget; text: string }>());
   const source = useRef(model.originalBytes!);
   const [index, setIndex] = useState(() => Math.min(model.activeSlideIndex, Math.max(0, model.slides.length - 1)));
+  const changeSlide = (nextIdx: number) => {
+    setIndex(nextIdx);
+    onSelectSlide?.(nextIdx);
+  };
+  useEffect(() => {
+    const clamped = Math.min(model.activeSlideIndex, Math.max(0, model.slides.length - 1));
+    setIndex((prev) => (prev === clamped ? prev : clamped));
+  }, [model.activeSlideIndex, model.slides.length]);
   const ratio = pageSize.widthPt / pageSize.heightPt;
   const width = Math.max(0, Math.floor(Math.min(size.width, size.height * ratio, 1440)));
   const target = targets[index]?.find((item) => item.key === selected);
@@ -273,6 +283,7 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToE
     let cancelled = false;
     void mapPptxEditTargets(source.current, current.current).then(async (mapped) => {
       if (cancelled) return;
+      lastHandledSlidesRef.current = current.current.slides;
       setTargets(mapped);
       if (!dirtyRef.current) return;
       // Carry text changes made in the simplified editor into the original view.
@@ -291,6 +302,31 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToE
     }).catch(() => { if (!cancelled) setError('원본 편집 영역을 읽지 못했습니다.'); });
     return () => { cancelled = true; generation.current++; };
   }, []);
+
+  // Re-sync originalBytes & canvas whenever external history undo/redo changes model.slides.
+  useEffect(() => {
+    if (!targets.length || model.slides === lastHandledSlidesRef.current) return;
+    lastHandledSlidesRef.current = model.slides;
+    const nextPending = new Map<string, { target: PptxEditTarget; text: string }>();
+    for (const item of targets.flat()) {
+      const el = model.slides.flatMap((slide) => slide.elements).find((el) => el.id === item.elementId);
+      const value = item.row !== undefined && item.col !== undefined
+        ? el?.tableRows?.[item.row]?.[item.col] : el?.text;
+      if (value !== undefined && value !== item.modelText) nextPending.set(item.key, { target: item, text: value });
+    }
+    pending.current = nextPending;
+    const revision = ++generation.current;
+    if (!nextPending.size) {
+      const synced = { ...current.current, originalBytes: source.current, inPlaceLayoutPatched: true };
+      current.current = synced; change.current(synced);
+      return;
+    }
+    void patchPptxTargetText(source.current, [...nextPending.values()]).then((bytes) => {
+      if (generation.current !== revision) return;
+      const synced = { ...current.current, originalBytes: bytes, inPlaceLayoutPatched: true };
+      current.current = synced; change.current(synced);
+    }).catch(() => { if (generation.current === revision) setError('원본 반영에 실패했습니다. 입력 내용은 편집 모델에 남아 있습니다.'); });
+  }, [model.slides, targets]);
 
   useEffect(() => { setSelected(null); setEditing(false); setReady(false); hasPaintedRef.current = false; }, [index]);
 
@@ -326,11 +362,13 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToE
 
   const edit = (item: PptxEditTarget, value: string) => {
     const next = { ...updatePptxTargetModel(current.current, item, value), inPlaceLayoutPatched: false };
+    lastHandledSlidesRef.current = next.slides;
     current.current = next; change.current(next);
     pending.current.set(item.key, { target: item, text: value });
     const revision = ++generation.current;
     void patchPptxTargetText(source.current, [...pending.current.values()]).then((bytes) => {
       if (generation.current !== revision) return;
+      lastHandledSlidesRef.current = current.current.slides;
       const synced = { ...current.current, originalBytes: bytes, inPlaceLayoutPatched: true };
       current.current = synced; change.current(synced);
     }).catch(() => { if (generation.current === revision) setError('원본 반영에 실패했습니다. 입력 내용은 편집 모델에 남아 있습니다.'); });
@@ -341,10 +379,10 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToE
       <span role="status">{error || (ready ? '텍스트를 눌러 선택하고 한 번 더 누르면 원본 위에서 편집합니다.' : '원본 슬라이드를 불러오는 중…')}</span>
       <div role="group" aria-label="원본 슬라이드 이동" className="flex items-center gap-1">
         <button type="button" className="toolbar-icon-btn" aria-label="이전 슬라이드" disabled={index === 0}
-          onClick={() => setIndex(Math.max(0, index - 1))}><ChevronLeft className="w-4 h-4" /></button>
+          onClick={() => changeSlide(Math.max(0, index - 1))}><ChevronLeft className="w-4 h-4" /></button>
         <span className="tabular-nums">{index + 1} / {model.slides.length}</span>
         <button type="button" className="toolbar-icon-btn" aria-label="다음 슬라이드" disabled={index + 1 >= model.slides.length}
-          onClick={() => setIndex(Math.min(model.slides.length - 1, index + 1))}><ChevronRight className="w-4 h-4" /></button>
+          onClick={() => changeSlide(Math.min(model.slides.length - 1, index + 1))}><ChevronRight className="w-4 h-4" /></button>
         {error && <button type="button" className="toolbar-seg" onClick={onSwitchToEdit}>슬라이드 편집으로 이동</button>}
       </div>
     </div>
@@ -373,6 +411,7 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSwitchToE
             onChange={(event) => {
               if (composingRef.current) {
                 const next = { ...updatePptxTargetModel(current.current, target, event.target.value), inPlaceLayoutPatched: false };
+                lastHandledSlidesRef.current = next.slides;
                 current.current = next; change.current(next);
                 return;
               }

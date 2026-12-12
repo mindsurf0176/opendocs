@@ -133,7 +133,7 @@ export function OfficeLayoutView({ format, bytes, dirty, onSwitchToEdit, editor,
   );
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 bg-[var(--canvas)]" data-testid={`${format}-layout-view`}>
+    <div className="flex flex-col flex-1 min-h-0 min-w-0 bg-[var(--canvas)]" data-testid={`${format}-layout-view`}>
       {isDocx && editor ? (
         <div className="editor-subbar flex items-center justify-between gap-2 px-3 py-1.5 border-b border-[var(--border)] text-xs">
           <span>{dirty ? '편집 양식 · 직접 편집' : '원본 양식 · 직접 편집'}</span>

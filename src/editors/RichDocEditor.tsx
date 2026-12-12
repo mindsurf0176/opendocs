@@ -43,12 +43,12 @@ import {
   Unlink,
   FileText,
   Eye,
-  Edit3,
+  PanelTop,
 } from 'lucide-react';
 import type { DocumentFormat, RichDocumentModel } from '../types/document';
 import { serializeHwpx } from '../formats/hwpx';
 import { serializeDocx } from '../formats/docx';
-import { createRichBaseline, patchRichDocumentInPlace } from '../formats/richInPlaceDiff';
+import { buildRichInPlaceOps, createRichBaseline, patchRichDocumentInPlace } from '../formats/richInPlaceDiff';
 import { HangulLayoutView } from '../components/HangulLayoutView';
 import { OfficeLayoutView } from '../components/OfficeLayoutView';
 import { FindBar } from '../components/FindBar';
@@ -169,6 +169,7 @@ export function RichDocEditor({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [hfOpen, setHfOpen] = useState(false);
   const [pageView, setPageView] = useState(false);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
   const [linkDraft, setLinkDraft] = useState('');
@@ -176,6 +177,25 @@ export function RichDocEditor({
   const isDocxLayoutActive = canViewDocxLayout && viewMode === 'layout' && !findOpen;
   const isLayoutActive = isHangulLayoutActive || isDocxLayoutActive;
   const ignoredLayoutTexts = useMemo(() => [model.headerText ?? '', model.footerText ?? ''], [model.headerText, model.footerText]);
+  const canSaveInPlace = useMemo(
+    () =>
+      Boolean(
+        model.originalBytes &&
+          model.originalBaseline &&
+          (format === 'docx' || format === 'hwpx') &&
+          model.originalFormat === format &&
+          buildRichInPlaceOps(model, model.originalBaseline) !== null,
+      ),
+    [
+      model.html,
+      model.headerText,
+      model.footerText,
+      model.originalBytes,
+      model.originalBaseline,
+      model.originalFormat,
+      format,
+    ],
+  );
 
   const latestModelRef = useRef(model);
   latestModelRef.current = model;
@@ -214,6 +234,7 @@ export function RichDocEditor({
       setViewMode((isHangul || canViewDocxLayout) && Boolean(model.originalBytes) ? 'layout' : 'edit');
       setEditedPreviewBytes(null);
       setHangulPageTexts([]);
+      setHfOpen(false);
     }
   }, [docId, isHangul, canViewDocxLayout, model.originalBytes]);
 
@@ -442,42 +463,25 @@ export function RichDocEditor({
       />
       {/* Formatting Ribbon */}
       <div onMouseDown={(event) => { if (isLayoutActive && (event.target as HTMLElement).closest('button')) event.preventDefault(); }} className="editor-subbar flex items-center gap-1 px-2.5 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
-        {(
+        {!isLayoutActive && (isHangul || canViewDocxLayout) && Boolean(model.originalBytes) && (
           <>
-            <div
-              role="group"
-              aria-label={isHangul ? '한글 보기 모드' : 'DOCX 보기 모드'}
-              className="inline-flex items-center p-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] shrink-0"
+            <button
+              type="button"
+              aria-pressed={false}
+              data-testid={`${modePrefix}-mode-layout`}
+              onClick={() => {
+                onFindOpenChange(false);
+                setSearchQuery('');
+                setLinkPopoverOpen(false);
+                setViewMode('layout');
+              }}
+              className="toolbar-btn"
+              title="원본 양식으로 돌아가기"
             >
-              {(isHangul || canViewDocxLayout) && <button
-                type="button"
-                aria-pressed={isLayoutActive}
-                data-testid={`${modePrefix}-mode-layout`}
-                onClick={() => {
-                  if (canViewDocxLayout) {
-                    onFindOpenChange(false);
-                    setSearchQuery('');
-                    setLinkPopoverOpen(false);
-                  }
-                  setViewMode('layout');
-                }}
-                className={`toolbar-seg ${isLayoutActive ? 'active' : ''}`}
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>원본 양식</span>
-              </button>}
-              <button
-                type="button"
-                aria-pressed={!isLayoutActive}
-                data-testid={`${modePrefix}-mode-edit`}
-                onClick={() => setViewMode('edit')}
-                className={`toolbar-seg ${!isLayoutActive ? 'active' : ''}`}
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>텍스트 편집</span>
-              </button>
-            </div>
-            {!isLayoutActive && <div className="toolbar-divider" />}
+              <Eye className="w-3.5 h-3.5" />
+              <span>← 원본 양식</span>
+            </button>
+            <div className="toolbar-divider" />
           </>
         )}
 
@@ -870,18 +874,28 @@ export function RichDocEditor({
         <div className="flex-1" />
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {!isLayoutActive && (
+          {isLayoutActive && (
             <button
               type="button"
-              data-testid="rich-outline-toggle"
-              onClick={() => setOutlineOpen((v) => !v)}
-              className={`toolbar-btn ${outlineOpen ? 'active' : ''}`}
-              title="문서 목차(아웃라인)"
+              data-testid="rich-hf-toggle"
+              onClick={() => setHfOpen((v) => !v)}
+              className={`toolbar-btn ${hfOpen ? 'active' : ''}`}
+              title="머리글·바닥글 편집"
             >
-              <ListTree className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">목차</span>
+              <PanelTop className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">머리글·바닥글</span>
             </button>
           )}
+          <button
+            type="button"
+            data-testid="rich-outline-toggle"
+            onClick={() => setOutlineOpen((v) => !v)}
+            className={`toolbar-btn ${outlineOpen ? 'active' : ''}`}
+            title="문서 목차(아웃라인)"
+          >
+            <ListTree className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">목차</span>
+          </button>
           <button
             type="button"
             onClick={() => onFindOpenChange(!findOpen)}
@@ -916,7 +930,39 @@ export function RichDocEditor({
         </div>
       </div>
 
-      {linkPopoverOpen && !isLayoutActive && (
+      {hfOpen && isLayoutActive && (
+        <div
+          data-testid="rich-hf-popover"
+          className="flex flex-wrap items-center gap-2 px-3 py-1.5 bg-[var(--surface)] border-b border-[var(--border)] text-xs shrink-0"
+        >
+          <PanelTop className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+          <input
+            type="text"
+            value={model.headerText ?? ''}
+            onChange={(e) => onChange({ ...model, headerText: e.target.value || undefined })}
+            placeholder="머리글 입력…"
+            aria-label="문서 머리글"
+            className="flex-1 min-w-[160px] px-2 py-1 rounded border border-[var(--border)] bg-[var(--paper)] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          />
+          <input
+            type="text"
+            value={model.footerText ?? ''}
+            onChange={(e) => onChange({ ...model, footerText: e.target.value || undefined })}
+            placeholder="바닥글 입력…"
+            aria-label="문서 바닥글"
+            className="flex-1 min-w-[160px] px-2 py-1 rounded border border-[var(--border)] bg-[var(--paper)] text-[var(--text)] outline-none focus:border-[var(--accent)]"
+          />
+          <button
+            type="button"
+            onClick={() => setHfOpen(false)}
+            className="px-2 py-1 rounded border border-[var(--border)] hover:bg-[var(--surface-hover)]"
+          >
+            닫기
+          </button>
+        </div>
+      )}
+
+      {linkPopoverOpen && (
         <form
           data-testid="rich-link-popover"
           onSubmit={(e) => {
@@ -966,6 +1012,7 @@ export function RichDocEditor({
       {/* Format-loss warning banner for model-rebuild saves on formatted DOCX/HWPX */}
       {dirty &&
         protectOriginal &&
+        !canSaveInPlace &&
         (format === 'docx' || format === 'hwpx') &&
         (model.preservedFeatures?.length ?? 0) > 0 && (
           <div
@@ -992,31 +1039,8 @@ export function RichDocEditor({
       {previewError && isLayoutActive && <div role="alert" className="px-3 py-2 text-xs text-rose-700">
         원본 화면 갱신 실패: {previewError}
       </div>}
-      {isDocxLayoutActive && model.originalBytes && (
-        <OfficeLayoutView key={docId} format="docx" bytes={editedPreviewBytes ?? model.originalBytes} editor={editor} ignoredTexts={ignoredLayoutTexts}
-          dirty={Boolean(dirty)} onSwitchToEdit={() => setViewMode('edit')} />
-      )}
-
-      {isHangulLayoutActive && (editedPreviewBytes || model.originalBytes) && (
-        <HangulLayoutView
-          bytes={(editedPreviewBytes ?? model.originalBytes)!}
-          format={editedPreviewBytes || format !== 'hwp' ? 'hwpx' : 'hwp'}
-          editor={editor} ignoredTexts={ignoredLayoutTexts}
-          isEditedPreview={Boolean(dirty)}
-          activeMatchPageIndex={activeHangulMatchPageIndex}
-          onPagesTextReady={setHangulPageTexts}
-          onSwitchToEdit={() => setViewMode('edit')}
-        />
-      )}
-
-      {/* Paper Canvas (+ Optional Outline Sidebar) */}
-      <div
-        className={
-          isLayoutActive
-            ? 'hidden'
-            : 'flex-1 min-h-0 flex overflow-hidden bg-[var(--canvas)]'
-        }
-      >
+      {/* Main Body: Outline Sidebar + Original Layout View / Fallback Paper */}
+      <div className="flex-1 min-h-0 flex overflow-hidden bg-[var(--canvas)]">
         {outlineOpen && (
           <aside
             data-testid="rich-outline-panel"
@@ -1050,7 +1074,32 @@ export function RichDocEditor({
             )}
           </aside>
         )}
-        <div className="flex-1 min-h-0 overflow-auto px-3 py-4 sm:px-8 sm:py-8">
+
+        {isDocxLayoutActive && model.originalBytes && (
+          <OfficeLayoutView key={docId} format="docx" bytes={editedPreviewBytes ?? model.originalBytes} editor={editor} ignoredTexts={ignoredLayoutTexts}
+            dirty={Boolean(dirty)} onSwitchToEdit={() => setViewMode('edit')} />
+        )}
+
+        {isHangulLayoutActive && (editedPreviewBytes || model.originalBytes) && (
+          <HangulLayoutView
+            bytes={(editedPreviewBytes ?? model.originalBytes)!}
+            format={editedPreviewBytes || format !== 'hwp' ? 'hwpx' : 'hwp'}
+            editor={editor} ignoredTexts={ignoredLayoutTexts}
+            isEditedPreview={Boolean(dirty)}
+            activeMatchPageIndex={activeHangulMatchPageIndex}
+            onPagesTextReady={setHangulPageTexts}
+            onSwitchToEdit={() => setViewMode('edit')}
+          />
+        )}
+
+        {/* Fallback Paper Canvas (always mounted in hidden mode when in layout view to host TipTap editor) */}
+        <div
+          className={
+            isLayoutActive
+              ? 'hidden'
+              : 'flex-1 min-h-0 overflow-auto px-3 py-4 sm:px-8 sm:py-8'
+          }
+        >
         <div
           className={`doc-paper mx-auto max-w-[816px] min-h-[1000px] rounded-md border border-[var(--border)] bg-[var(--paper)] px-6 py-6 sm:px-16 sm:py-10 shadow-xs flex flex-col${pageView ? ' rich-page-view' : ''}`}
         >
@@ -1086,20 +1135,28 @@ export function RichDocEditor({
             />
           </div>
         </div>
-        <div
-          data-testid="rich-status-bar"
-          className="mx-auto max-w-[816px] mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] tabular-nums px-1"
-        >
-          <span>
-            {format.toUpperCase()} 편집기 · {docStats.words.toLocaleString()}단어 ·{' '}
-            {docStats.charsWithSpaces.toLocaleString()}자 (공백 포함) ·{' '}
-            {docStats.charsNoSpaces.toLocaleString()}자 (공백 제외)
-          </span>
+        </div>
+      </div>
+
+      <div
+        data-testid="rich-status-bar"
+        className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] tabular-nums"
+      >
+        <span>
+          {format.toUpperCase()} 편집기 · {docStats.words.toLocaleString()}단어 ·{' '}
+          {docStats.charsWithSpaces.toLocaleString()}자 (공백 포함) ·{' '}
+          {docStats.charsNoSpaces.toLocaleString()}자 (공백 제외)
+        </span>
+        <div className="flex items-center gap-2">
+          {canSaveInPlace && (
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-medium">
+              원본 서식 유지
+            </span>
+          )}
           <span>
             약 {docStats.readingMins}분 읽기 · 예상 {docStats.estPages}쪽 ·{' '}
-            {pageView ? 'A4 페이지 뷰' : '연속 스크롤 뷰'}
+            {isLayoutActive ? '원본 양식' : pageView ? 'A4 페이지 뷰' : '연속 스크롤 뷰'}
           </span>
-        </div>
         </div>
       </div>
     </div>

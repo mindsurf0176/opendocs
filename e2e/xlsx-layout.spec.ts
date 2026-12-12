@@ -74,7 +74,7 @@ async function openWorkbook(page: Page, bytes: Buffer) {
   const chooser = page.waitForEvent('filechooser');
   await page.getByTitle(/파일 열기/).first().click();
   await (await chooser).setFiles({ name: 'layout-test.xlsx', mimeType, buffer: bytes });
-  await expect(page.getByTestId('xlsx-mode-layout')).toBeVisible();
+  await expect(page.getByTestId('xlsx-layout-view')).toBeVisible();
 }
 
 async function colors(page: Page) {
@@ -114,7 +114,6 @@ test('XLSX original view renders workbook styling, chart and sheets while preser
   const edit = page.getByTestId('xlsx-mode-edit');
   const preview = page.getByTestId('xlsx-layout-view');
   const sheet = page.getByTestId('xlsx-layout-sheet');
-  await expect(original).toHaveAttribute('aria-pressed', 'true');
   await expect(sheet.locator('canvas').first()).toBeVisible();
   await expect.poll(async () => (await colors(page)).chart).toBeGreaterThan(100);
   expect(wasm).toHaveLength(1);
@@ -154,7 +153,6 @@ test('XLSX original view renders workbook styling, chart and sheets while preser
   const parts = Object.keys(before.files).filter((path) => !before.files[path].dir && path !== 'xl/worksheets/sheet1.xml');
   for (const part of parts) expect(await saved.file(part)!.async('base64'), part).toBe(await before.file(part)!.async('base64'));
   expect(await saved.file('xl/worksheets/sheet1.xml')!.async('string')).toMatch(/<c\b[^>]*r="B2"[^>]*>\s*<v>18000<\/v>/);
-  await original.click();
   await expect(preview.getByTestId('xlsx-live-selection')).toBeVisible();
   await expect.poll(async () => (await colors(page)).chart).toBeGreaterThan(100);
   expect(external).toEqual([]);
@@ -227,7 +225,6 @@ test('XLSX original print respects print areas, manual breaks, repeating rows an
   if (process.env.OPENDOCS_QA_CAPTURES) await page.screenshot({ path: info.outputPath('xlsx-print-preview.png') });
   await close();
 
-  await page.getByTestId('xlsx-mode-layout').click();
   await page.getByTestId('xlsx-layout-sheet').getByText('Notes', { exact: true }).click();
   await expect.poll(async () => (await colors(page)).notes).toBeGreaterThan(100);
   await showPrint();
@@ -368,7 +365,6 @@ test('XLSX original PDF includes saved first, even and odd headers and only prin
 test('XLSX view and print fall back to cell editing if WASM fails', async ({ page }) => {
   await page.route('**/xlsx_parser_bg-*.wasm', (route) => route.abort());
   await openWorkbook(page, await makeWorkbook());
-  await page.getByTestId('xlsx-mode-layout').click();
   await expect(page.getByText(/원본 양식을 갱신하지 못했습니다/)).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: '셀 편집으로 전환' }).click();
   await expect(page.getByPlaceholder(/값 또는 수식 입력/)).toBeVisible();

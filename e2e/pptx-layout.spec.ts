@@ -42,7 +42,7 @@ async function openDeck(page: Page, bytes: Buffer) {
   await (await chooserPending).setFiles({
     name: 'layout-test.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', buffer: bytes,
   });
-  await expect(page.getByTestId('pptx-mode-layout')).toBeVisible();
+  await expect(page.getByTestId('pptx-layout-view')).toBeVisible();
 }
 
 test('PPTX original view draws masters and charts locally without changing the file', async ({ page }, info) => {
@@ -62,7 +62,6 @@ test('PPTX original view draws masters and charts locally without changing the f
   const layout = page.getByTestId('pptx-mode-layout');
   const edit = page.getByTestId('pptx-mode-edit');
   const canvas = page.getByTestId('pptx-layout-canvas');
-  await expect(layout).toHaveAttribute('aria-pressed', 'true');
   await expect(canvas).toBeVisible();
   const colors = await canvas.evaluate((element) => {
     const c = element as HTMLCanvasElement;
@@ -99,6 +98,10 @@ test('PPTX original view draws masters and charts locally without changing the f
   await layout.click();
   await expect(page.getByTestId('pptx-layout-view')).toContainText('텍스트를 눌러 선택하고 한 번 더 누르면 원본 위에서 편집합니다.');
   await page.keyboard.press('ControlOrMeta+z');
+  await page.getByRole('button', { name: '발표', exact: true }).click();
+  await expect(page.getByRole('button', { name: '발표 종료' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: '발표 종료' })).toBeHidden();
   await edit.click();
   await expect(page.getByTestId('slide-element')).toHaveCount(1);
   expect(errors).toEqual([]);
@@ -191,7 +194,6 @@ test('PPTX original print keeps slide masters, charts and the authored PDF page 
 test('PPTX view and print fall back to the editor if the WASM asset fails', async ({ page }) => {
   await page.route('**/pptx_parser_bg-*.wasm', (route) => route.abort());
   await openDeck(page, await makeDeck());
-  await page.getByTestId('pptx-mode-layout').click();
   await expect(page.getByText('원본 슬라이드를 표시하지 못했습니다.')).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: '슬라이드 편집으로 이동' }).click();
   await expect(page.getByTestId('slide-element')).toHaveCount(1);

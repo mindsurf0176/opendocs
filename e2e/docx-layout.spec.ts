@@ -46,7 +46,7 @@ async function openDocx(page: Page, bytes: Buffer) {
   await (await chooserPending).setFiles({
     name: 'layout-test.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: bytes,
   });
-  await expect(page.getByTestId('docx-mode-layout')).toBeVisible();
+  await expect(page.getByTestId('docx-layout-view')).toBeVisible();
 }
 
 test('DOCX original view renders page breaks, headers, footers and table shading without changing the file', async ({ page }, info) => {
@@ -67,10 +67,8 @@ test('DOCX original view renders page breaks, headers, footers and table shading
   }
   await openDocx(page, docx);
   const layout = page.getByTestId('docx-mode-layout');
-  const edit = page.getByTestId('docx-mode-edit');
   const canvas = page.getByTestId('docx-layout-canvas');
   const editor = page.locator('.rich-editor-content .ProseMirror');
-  await expect(layout).toHaveAttribute('aria-pressed', 'true');
   await expect(canvas).toBeVisible();
   await expect(editor).toBeHidden();
   await expect(page.getByTestId('docx-layout-view')).toContainText('1 / 2');
@@ -113,11 +111,12 @@ test('DOCX original view renders page breaks, headers, footers and table shading
   await expect(canvas).toBeVisible();
   expect((await canvas.boundingBox())!.width).toBeLessThanOrEqual(390);
   if (process.env.OPENDOCS_QA_CAPTURES) await page.screenshot({ path: info.outputPath('docx-mobile.png') });
-  await edit.click();
-  await editor.click();
+  const paraHit = page.getByTestId('docx-layout-view').locator('[role="textbox"][aria-label*="문단"]').first();
+  await expect(paraHit).toBeVisible({ timeout: 10_000 });
+  await paraHit.click();
+  await expect(page.getByTestId('layout-live-editor')).toBeVisible();
+  await page.keyboard.press('End');
   await page.keyboard.type(' Edited');
-  await expect(editor).toContainText('Edited');
-  await layout.click();
   await expect(page.getByTestId('docx-layout-view')).toContainText('편집 양식 · 직접 편집');
   await page.getByRole('button', { name: '찾기', exact: true }).click();
   await expect(editor).toBeVisible();
@@ -206,11 +205,13 @@ test('DOCX original print preserves both source pages and their paper size in PD
   await expect(confirm).toBeInViewport();
   await modal.getByRole('button', { name: '인쇄 창 닫기' }).click();
 
-  await page.getByTestId('docx-mode-edit').click();
-  const editor = page.locator('.rich-editor-content .ProseMirror');
-  await editor.click();
+  const paraHit = page.getByTestId('docx-layout-view').locator('[role="textbox"][aria-label*="문단"]').first();
+  await expect(paraHit).toBeVisible({ timeout: 10_000 });
+  await paraHit.click();
+  await expect(page.getByTestId('layout-live-editor')).toBeVisible();
+  await page.keyboard.press('End');
   await page.keyboard.type(' UnprintedChange');
-  await expect(editor).toContainText('UnprintedChange');
+  await expect(page.locator('.rich-editor-content .ProseMirror')).toContainText('UnprintedChange');
   await page.getByTestId('mobile-bottom-bar').getByRole('button', { name: /인쇄/ }).click();
   await expect(modal.getByLabel('인쇄 기준')).toHaveValue('editor');
   await expect(frame.locator('main')).toContainText('UnprintedChange');
@@ -273,7 +274,6 @@ test('DOCX original print uses the authored paper size and orientation for each 
 test('DOCX original view handles unavailable WASM without blocking editing', async ({ page }) => {
   await page.route('**/docx_parser_bg-*.wasm', (route) => route.abort());
   await openDocx(page, await makeDocx());
-  await page.getByTestId('docx-mode-layout').click();
   await expect(page.getByText('원본 양식을 표시할 수 없습니다.')).toBeVisible({ timeout: 20_000 });
   await page.getByRole('button', { name: '편집으로 돌아가기' }).click();
   await expect(page.locator('.rich-editor-content .ProseMirror')).toBeVisible();

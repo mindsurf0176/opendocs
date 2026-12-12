@@ -17,6 +17,9 @@ export async function ensureNodeDom(): Promise<void> {
   g.DOMParser = dom.window.DOMParser;
   g.XMLSerializer = dom.window.XMLSerializer;
   g.Node = dom.window.Node;
+  g.NodeFilter =
+    (dom.window as unknown as { NodeFilter?: typeof NodeFilter }).NodeFilter ??
+    ({ SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 } as unknown as typeof NodeFilter);
   g.Element = dom.window.Element;
   g.HTMLElement = dom.window.HTMLElement;
   initialized = true;

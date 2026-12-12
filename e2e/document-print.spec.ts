@@ -166,9 +166,12 @@ for (const format of ['hwp', 'hwpx'] as const) {
     expect(await pdfSizes(searchable)).toEqual([expected]);
     expect(await pdfText(searchable)).toEqual(['한글 원본 인쇄 확인']);
     await modal.getByRole('button', { name: '인쇄 창 닫기' }).click();
-    await page.getByTestId('hangul-mode-edit').click();
-    const editor = page.locator('.rich-editor-content .ProseMirror');
-    await editor.click();
+    const paraHit = page.getByTestId('hangul-layout-page').first().locator('[role="textbox"][aria-label*="문단"]').first();
+    await expect(paraHit).toBeVisible({ timeout: 10_000 });
+    await paraHit.click();
+    const liveEditor = page.getByTestId('layout-live-editor');
+    await expect(liveEditor).toBeVisible();
+    await page.keyboard.press('End');
     await page.keyboard.type(' Added');
     const edited = await openPrint(page);
     const source = edited.modal.getByLabel('인쇄 기준');

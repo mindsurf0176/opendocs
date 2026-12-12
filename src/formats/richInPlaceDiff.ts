@@ -18,14 +18,19 @@ export function createRichBaseline(
   };
 }
 
+function maskTextNodes(root: Node): void {
+  for (const child of Array.from(root.childNodes)) {
+    if (child.nodeType === 3) {
+      child.textContent = '#';
+    } else if (child.hasChildNodes()) {
+      maskTextNodes(child);
+    }
+  }
+}
+
 function normalizeShape(doc: Document): string {
   const clone = doc.body.cloneNode(true) as HTMLElement;
-  const walker = doc.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
-  let node = walker.nextNode();
-  while (node) {
-    node.textContent = '#';
-    node = walker.nextNode();
-  }
+  maskTextNodes(clone);
   return clone.innerHTML;
 }
 

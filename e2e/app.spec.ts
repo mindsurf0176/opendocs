@@ -17,7 +17,6 @@ test('opens DOCX sample, toggles heading outline, and opens unified Convert menu
   await page.evaluate(async () => {
     await (window as unknown as { __OPENDOCS_AGENT__: { openSample: (k: string) => Promise<void> } }).__OPENDOCS_AGENT__.openSample('docx');
   });
-  await page.getByTestId('docx-mode-edit').click();
 
   await page.getByTestId('rich-outline-toggle').click();
   const outline = page.getByTestId('rich-outline-panel');
@@ -141,7 +140,7 @@ test('draws and inserts a signature image and opens page-extract modal in PdfEdi
   expect(errors).toEqual([]);
 });
 
-test('supports RichDoc status bar stats, A4 page view toggle, and hyperlink popover', async ({
+test('supports RichDoc status bar stats, header/footer editing, and hyperlink popover in original layout', async ({
   page,
 }) => {
   const errors: string[] = [];
@@ -149,15 +148,16 @@ test('supports RichDoc status bar stats, A4 page view toggle, and hyperlink popo
 
   await page.goto('/');
   await page.getByRole('button', { name: /Word 문서/i }).click();
-  await page.getByTestId('docx-mode-edit').click();
 
   await expect(page.getByTestId('rich-status-bar')).toContainText('공백 포함');
   await expect(page.getByTestId('rich-status-bar')).toContainText('공백 제외');
+  await expect(page.getByTestId('rich-status-bar')).toContainText('원본 양식');
 
-  const paper = page.locator('.doc-paper');
-  await expect(paper).not.toHaveClass(/rich-page-view/);
-  await page.getByTestId('rich-pageview-toggle').click();
-  await expect(paper).toHaveClass(/rich-page-view/);
+  await page.getByTestId('rich-hf-toggle').click();
+  const hfPopover = page.getByTestId('rich-hf-popover');
+  await expect(hfPopover).toBeVisible();
+  await hfPopover.getByLabel('문서 머리글').fill('테스트 머리글');
+  await expect(hfPopover.getByLabel('문서 머리글')).toHaveValue('테스트 머리글');
 
   await page.getByTestId('rich-link-btn').click();
   const popover = page.getByTestId('rich-link-popover');
@@ -165,7 +165,7 @@ test('supports RichDoc status bar stats, A4 page view toggle, and hyperlink popo
   await popover.locator('input').fill('example.com/guide');
   await popover.getByRole('button', { name: '적용' }).click();
   await expect(popover).toBeHidden();
-  await expect(page.locator('.rich-editor-content a[href="https://example.com/guide"]')).toBeVisible();
+  await expect(page.locator('.rich-editor-content a[href="https://example.com/guide"]')).toBeAttached();
 
   expect(errors).toEqual([]);
 });
@@ -275,17 +275,13 @@ test('supports mobile viewport quick-action bar without horizontal overflow', as
   expect(errors).toEqual([]);
 });
 
-test('renders Hangul HWPX original layout via @rhwp/core, toggles edit mode, prints SVG, and fits mobile viewport', async ({
+test('renders Hangul HWPX original layout via @rhwp/core, edits live on original layout, prints SVG, and fits mobile viewport', async ({
   page,
 }) => {
   const errors = await waitForOpenDocsReady(page);
   await page.evaluate(async () => {
     await (window as unknown as { __OPENDOCS_AGENT__: { openSample: (k: string) => Promise<void> } }).__OPENDOCS_AGENT__.openSample('hwpx');
   });
-
-  const layoutBtn = page.getByTestId('hangul-mode-layout');
-  const editBtn = page.getByTestId('hangul-mode-edit');
-  await expect(layoutBtn).toHaveClass(/active/);
 
   const layoutPage = page.getByTestId('hangul-layout-page').first();
   await expect(layoutPage).toBeVisible();
@@ -296,14 +292,15 @@ test('renders Hangul HWPX original layout via @rhwp/core, toggles edit mode, pri
   expect(box!.width).toBeGreaterThan(200);
   expect(box!.height).toBeGreaterThan(200);
 
-  // Toggle to TipTap editing mode, type text, then return to Hangul layout preview
-  await editBtn.click();
-  const proseMirror = page.locator('.rich-editor-content .ProseMirror');
-  await expect(proseMirror).toBeVisible();
-  await proseMirror.click();
+  // Edit directly on the Hangul original layout overlay without switching modes
+  const paraHit = layoutPage.locator('[role="textbox"][aria-label*="문단"]').first();
+  await expect(paraHit).toBeVisible({ timeout: 10_000 });
+  await paraHit.click();
+  const liveEditor = layoutPage.getByTestId('layout-live-editor');
+  await expect(liveEditor).toBeVisible();
+  await page.keyboard.press('End');
   await page.keyboard.type(' 레이아웃 확인');
 
-  await layoutBtn.click();
   await expect(page.getByTestId('hangul-engine-badge')).toContainText('편집 미리보기');
   await expect(page.getByTestId('hangul-layout-page').first().locator('svg text').first()).toBeVisible();
 

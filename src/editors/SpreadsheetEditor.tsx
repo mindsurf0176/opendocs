@@ -768,33 +768,115 @@ export function SpreadsheetEditor({
   const bottomSpacerH = useVirtual ? Math.max(0, sheet.rowCount - 1 - visEnd) * ROW_HEIGHT : 0;
 
   const switchToEdit = () => setLayoutDocId(null);
-  const modeSwitcher = (
-    <div role="group" aria-label="XLSX 보기 모드"
-      className="inline-flex items-center p-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] shrink-0">
-      {layoutBytes && <button type="button" aria-pressed={layoutActive} data-testid="xlsx-mode-layout"
-        className={`toolbar-seg ${layoutActive ? 'active' : ''}`}
-        onClick={() => {
-          setLayoutDocId(docId);
-          setSearchQuery('');
-          setEditing(false);
-          setRenamingSheetIdx(null);
-          setScrollTop(0);
-          onFindOpenChange(false);
-        }}>
-        <Eye className="w-3.5 h-3.5" /> 원본 양식
-      </button>}
-      <button type="button" aria-pressed={!layoutActive} data-testid="xlsx-mode-edit"
-        className={`toolbar-seg ${!layoutActive ? 'active' : ''}`} onClick={switchToEdit}>
-        <Edit3 className="w-3.5 h-3.5" /> 셀 편집
-      </button>
-    </div>
-  );
+  const switchToLayout = () => {
+    setLayoutDocId(docId);
+    setSearchQuery('');
+    setEditing(false);
+    setRenamingSheetIdx(null);
+    setScrollTop(0);
+    onFindOpenChange(false);
+  };
+  const modeSwitcher = !layoutActive && layoutBytes ? (
+    <button
+      type="button"
+      aria-pressed={false}
+      data-testid="xlsx-mode-layout"
+      className="toolbar-btn shrink-0"
+      onClick={switchToLayout}
+      title="원본 양식으로 돌아가기"
+    >
+      <Eye className="w-3.5 h-3.5" /> ← 원본 양식
+    </button>
+  ) : null;
 
   if (layoutActive && layoutBytes) {
     return (
-      <div className="flex flex-col h-full min-h-0 min-w-0 bg-[var(--surface)]">
-        <div className="editor-subbar flex items-center px-3 py-1.5 border-b border-[var(--border)] shrink-0">
-          {modeSwitcher}
+      <div
+        className="flex flex-col h-full min-h-0 min-w-0 bg-[var(--surface)]"
+        onKeyDown={(event) => {
+          const target = event.target as HTMLElement | null;
+          const tag = target?.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+          if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+            const key = event.key.toLowerCase();
+            if (key === 'z' || key === 'y') {
+              event.preventDefault();
+              event.stopPropagation();
+              if (key === 'y' || event.shiftKey) history.redo();
+              else history.undo();
+            }
+          }
+        }}
+      >
+        <div className="editor-subbar flex items-center gap-1.5 px-3 py-1.5 border-b border-[var(--border)] overflow-x-auto shrink-0">
+          <button
+            type="button"
+            onClick={history.undo}
+            disabled={!history.canUndo}
+            className="toolbar-icon-btn disabled:opacity-35"
+            title="실행 취소 (Cmd/Ctrl+Z)"
+            aria-label="실행 취소"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={history.redo}
+            disabled={!history.canRedo}
+            className="toolbar-icon-btn disabled:opacity-35"
+            title="다시 실행 (Cmd/Ctrl+Shift+Z)"
+            aria-label="다시 실행"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+
+          {!saveStrategy.lossy && (
+            <>
+              <div className="toolbar-divider" />
+              <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium shrink-0">
+                원본 서식 유지
+              </span>
+            </>
+          )}
+
+          <div className="flex-1" />
+
+          <button
+            type="button"
+            aria-pressed={false}
+            data-testid="xlsx-mode-edit"
+            onClick={switchToEdit}
+            className="toolbar-btn shrink-0"
+            title="셀 서식·병합·행/열 삽입·틀 고정 편집"
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            <span>서식·구조 편집</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onFindOpenChange(!findOpen)}
+            className={`toolbar-icon-btn ${findOpen ? 'active' : ''}`}
+            title="찾기/바꾸기 (Cmd/Ctrl+F)"
+            aria-label="찾기"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onExportFormat('xlsx')}
+            className="toolbar-btn text-[11px] shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>XLSX</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onExportFormat('csv')}
+            className="toolbar-btn text-[11px] shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>CSV</span>
+          </button>
         </div>
         <XlsxWysiwygOverlay
           key={docId}

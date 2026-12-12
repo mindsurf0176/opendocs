@@ -160,5 +160,16 @@ describe('DOCX / HWPX lossless in-place save via serializeDocumentToBytes', () =
         tblBaseline,
       ),
     ).toEqual([{ op: 'set_table_cell', tableIndex: 0, row: 0, col: 1, text: 'C' }]);
+
+    const hfBaseline = { html: '<p>본문 유지</p>', headerText: '구 머리글', footerText: '구 바닥글' };
+    expect(
+      buildRichInPlaceOps(
+        { html: '<p>본문 유지</p>', headerText: '새 머리글', footerText: '새 바닥글' },
+        hfBaseline,
+      ),
+    ).toEqual([
+      { op: 'set_header', text: '새 머리글' },
+      { op: 'set_footer', text: '새 바닥글' },
+    ]);
   });
 });

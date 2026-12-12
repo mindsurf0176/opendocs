@@ -316,6 +316,15 @@ export function App() {
     }));
   }, [activeId]);
 
+  const selectPresentationSlide = useCallback((index: number) => {
+    setDocs((prev) => prev.map((doc) => {
+      if (doc.id !== activeId || doc.payload.kind !== 'presentation') return doc;
+      const { data } = doc.payload;
+      if (!data.slides[index] || data.activeSlideIndex === index) return doc;
+      return { ...doc, payload: { kind: 'presentation', data: { ...data, activeSlideIndex: index } } };
+    }));
+  }, [activeId]);
+
   const handleSave = useCallback(
     async (options?: { forceSaveAs?: boolean; targetFormat?: DocumentFormat }) => {
       if (!activeDoc) return;
@@ -331,11 +340,13 @@ export function App() {
         const unchangedOriginal = !activeDoc.dirty && targetFmt === activeDoc.format
           ? targetFmt === 'pptx' && payload.kind === 'presentation'
             ? payload.data.originalBytes
-            : (targetFmt === 'docx' || targetFmt === 'hwpx') &&
-                payload.kind === 'rich' &&
-                payload.data.originalFormat === targetFmt
+            : targetFmt === 'xlsx' && payload.kind === 'spreadsheet'
               ? payload.data.originalBytes
-              : undefined
+              : (targetFmt === 'docx' || targetFmt === 'hwpx') &&
+                  payload.kind === 'rich' &&
+                  payload.data.originalFormat === targetFmt
+                ? payload.data.originalBytes
+                : undefined
           : undefined;
         const hasNativeTarget = Boolean(activeDoc.nativePath || activeDoc.nativeHandle);
         const pptxInPlace =
@@ -420,44 +431,46 @@ export function App() {
             prev.map((d) => {
               if (d.id !== activeDoc.id) return d;
               let nextPayload: DocumentPayload = d.payload;
-              if (d.payload.kind === 'spreadsheet' && actualFormat === 'xlsx') {
-                nextPayload = {
-                  kind: 'spreadsheet',
-                  data: {
-                    ...d.payload.data,
-                    originalBytes: new Uint8Array(bytes),
-                    originalBaseline: createWorkbookBaseline(d.payload.data.sheets),
-                    preservedFeatures: nextPreserved ?? [],
-                  },
-                };
-              } else if (d.payload.kind === 'rich' && actualFormat === 'hwpx') {
-                nextPayload = {
-                  kind: 'rich',
-                  data: {
-                    ...d.payload.data,
-                    originalFormat: 'hwpx',
-                    originalBytes: new Uint8Array(bytes),
-                    originalBaseline: createRichBaseline(d.payload.data),
-                    warnings:
-                      d.payload.data.originalFormat === 'hwp' ? [] : d.payload.data.warnings,
-                  },
-                };
-              } else if (d.payload.kind === 'rich' && actualFormat === 'docx') {
-                nextPayload = {
-                  kind: 'rich',
-                  data: {
-                    ...d.payload.data,
-                    originalBytes: new Uint8Array(bytes),
-                    originalBaseline: createRichBaseline(d.payload.data),
-                  },
-                };
-              } else if (d.payload.kind === 'presentation' && actualFormat === 'pptx') {
-                nextPayload = {
-                  kind: 'presentation',
-                  data: { ...d.payload.data, originalBytes: bytes },
-                };
-              } else if (d.payload.kind === 'pdf' && actualFormat === 'pdf') {
-                nextPayload = { kind: 'pdf', data: { ...d.payload.data, savedPrintBytes: bytes } };
+              if (!unchangedOriginal) {
+                if (d.payload.kind === 'spreadsheet' && actualFormat === 'xlsx') {
+                  nextPayload = {
+                    kind: 'spreadsheet',
+                    data: {
+                      ...d.payload.data,
+                      originalBytes: new Uint8Array(bytes),
+                      originalBaseline: createWorkbookBaseline(d.payload.data.sheets),
+                      preservedFeatures: nextPreserved ?? [],
+                    },
+                  };
+                } else if (d.payload.kind === 'rich' && actualFormat === 'hwpx') {
+                  nextPayload = {
+                    kind: 'rich',
+                    data: {
+                      ...d.payload.data,
+                      originalFormat: 'hwpx',
+                      originalBytes: new Uint8Array(bytes),
+                      originalBaseline: createRichBaseline(d.payload.data),
+                      warnings:
+                        d.payload.data.originalFormat === 'hwp' ? [] : d.payload.data.warnings,
+                    },
+                  };
+                } else if (d.payload.kind === 'rich' && actualFormat === 'docx') {
+                  nextPayload = {
+                    kind: 'rich',
+                    data: {
+                      ...d.payload.data,
+                      originalBytes: new Uint8Array(bytes),
+                      originalBaseline: createRichBaseline(d.payload.data),
+                    },
+                  };
+                } else if (d.payload.kind === 'presentation' && actualFormat === 'pptx') {
+                  nextPayload = {
+                    kind: 'presentation',
+                    data: { ...d.payload.data, originalBytes: bytes },
+                  };
+                } else if (d.payload.kind === 'pdf' && actualFormat === 'pdf') {
+                  nextPayload = { kind: 'pdf', data: { ...d.payload.data, savedPrintBytes: bytes } };
+                }
               }
               return {
                 ...d,
@@ -1151,6 +1164,7 @@ export function App() {
                   dirty={activeDoc.dirty}
                   protectOriginal={activeDoc.protectOriginalOverwrite}
                   onChange={(data) => updateActivePayload({ kind: 'presentation', data })}
+                  onSelectSlide={selectPresentationSlide}
                   findOpen={findOpen}
                   onFindOpenChange={setFindOpen}
                 />

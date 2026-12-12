@@ -155,7 +155,7 @@ export function HangulLayoutView({
   const stillRenderingPages = loading && displayTotal > 0 && pages.length < displayTotal;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--canvas)]">
+    <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-[var(--canvas)]">
       {/* Compact Viewer Status & Zoom Bar */}
       <div className="editor-subbar flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface-muted)] overflow-x-auto shrink-0 text-xs">
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -497,7 +497,17 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
   const inputRef = useRef<HTMLDivElement>(null);
   const composing = useRef(false);
   const localUpdate = useRef(false);
+  const pointerDownRef = useRef(false);
   const caret = useRef<{ anchor: number; head: number } | null>(null);
+  useEffect(() => {
+    const clearPointer = () => { pointerDownRef.current = false; };
+    window.addEventListener('pointerup', clearPointer);
+    window.addEventListener('pointercancel', clearPointer);
+    return () => {
+      window.removeEventListener('pointerup', clearPointer);
+      window.removeEventListener('pointercancel', clearPointer);
+    };
+  }, []);
   const paragraphs = layoutParagraphs(editor);
   let bodyPrefix = precedingText.replace(/\s/gu, '');
   for (const ignored of ignoredTexts ?? []) {
@@ -587,8 +597,16 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
     localUpdate.current = true;
     const node = editor.state.doc.nodeAt(paragraph.pos);
     replaceLayoutText(editor, paragraph.pos, node?.textBetween(0, node.content.size, '\n', '\n') ?? '', readLayoutText(input));
-    localUpdate.current = false;
     syncSelection();
+    localUpdate.current = false;
+  };
+  const activateParagraph = (index: number, offset: number) => {
+    caret.current = { anchor: offset, head: offset };
+    flushSync(() => setActive(paragraphs[index].pos));
+    if (inputRef.current) {
+      inputRef.current.focus();
+      restoreOffsets(inputRef.current, offset, offset);
+    }
   };
 
   return <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', color: 'black' }}>
@@ -596,8 +614,14 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
       role="textbox" aria-label={`문단 ${index + 1} 편집`} tabIndex={0}
       style={{ position: 'absolute', left: box.x, top: box.y, width: Math.max(12, box.right - box.x),
         height: Math.max(14, box.bottom - box.y), pointerEvents: 'auto', cursor: 'text' }}
-      onFocus={() => { if (active !== paragraphs[index].pos) setActive(paragraphs[index].pos); }}
+      onPointerDown={() => { pointerDownRef.current = true; }}
+      onFocus={() => {
+        if (!pointerDownRef.current && active !== paragraphs[index].pos) {
+          activateParagraph(index, paragraphs[index].text.length);
+        }
+      }}
       onClick={(event) => {
+        pointerDownRef.current = false;
         const rect = event.currentTarget.getBoundingClientRect();
         const scale = rect.width / Math.max(1, box.right - box.x);
         const x = box.x + (event.clientX - rect.left) / scale;
@@ -609,12 +633,7 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
         })[0];
         const offset = painted ? painted.from + Math.round(Math.min(1, Math.max(0, (x - painted.x) /
           Math.max(1, painted.width))) * (painted.to - painted.from)) : 0;
-        caret.current = { anchor: offset, head: offset };
-        flushSync(() => setActive(paragraphs[index].pos));
-        if (inputRef.current) {
-          inputRef.current.focus();
-          restoreOffsets(inputRef.current, offset, offset);
-        }
+        activateParagraph(index, offset);
       }} />)}
     {paragraph && bounds && <div ref={inputRef} contentEditable suppressContentEditableWarning
       role="textbox" aria-label="원본 문단 편집" aria-multiline="true" data-testid="layout-live-editor"

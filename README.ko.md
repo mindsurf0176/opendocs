@@ -6,7 +6,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb.svg" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/Tauri-v2-24C8DB.svg" alt="Tauri v2" />
     <img src="https://img.shields.io/badge/MCP-11%20Tools-10b981.svg" alt="MCP 11 Tools" />
-    <img src="https://img.shields.io/badge/Tests-309%20Unit%20%7C%2038%20E2E-16a34a.svg" alt="309 Unit and 38 E2E Tests" />
+    <img src="https://img.shields.io/badge/Tests-95%20Unit%20%7C%2038%20E2E-16a34a.svg" alt="95 Unit and 38 E2E Tests" />
     <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20Web%20%7C%20CLI-0f172a.svg" alt="Platforms" />
   </p>
   <p>
@@ -30,15 +30,13 @@
 | <img src="docs/assets/ios-home.png" alt="OpenDocs iOS 홈" width="200" /> | <img src="docs/assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" width="200" /> | <img src="docs/assets/ios-xlsx.png" alt="OpenDocs iOS XLSX" width="200" /> |
 
 ## 지원 포맷
-- **Word / 한글 문서**: `.docx`, `.hwpx` (KS X 6101 읽기·쓰기), `.hwp` (구형 5.x 바이너리 읽기 → `.hwpx`/`.docx` 저장) — `@rhwp/core` (Rust + WASM, MIT) 기반 `.hwp`/`.hwpx` 원본 양식 보기·인쇄와 텍스트 편집 모드 전환(무손실 국소 XML 패치 연동), 글자 크기·줄 간격, 코드 블록, 가로선, 접이식 문서 목차 패널(DOCX·HWPX 양방향 왕복), 하이퍼링크 팝오버, 이미지 너비 프리셋(25%–100%), A4 페이지 구분 보기 전환, 단어·글자 수(공백 포함/제외)·읽기 시간 상태바
-- **스프레드시트**: `.xlsx`, `.ods`(읽기 → `.xlsx` 저장), `.csv`, `.tsv` — 시트 간 수식 참조, `SUMIFS`·`COUNTIFS`·`INDEX`/`MATCH`·`IFNA`·`MOD`·`POWER`·`TRIM`·`MID`·`SUBSTITUTE`, 숫자 표시 형식(천단위·원화·달러·백분율), 글자 색, 선택 행/열 삽입·삭제, 첫 행 고정, 시트 탭 이름 변경, 상대/절대 수식 참조 이동 기반 범위 복사/붙여넣기 및 드래그 채우기 핸들(등차·순환 시리즈), 행/열/시트 전체 선택, 수식 평가 메모이제이션, 대용량 행 가상 스크롤(>80행) (구형 `.xls` 미지원)
-- **프레젠테이션**: `.pptx` — **원본 양식**을 선택하면 `@silurus/ooxml`(MIT, Rust/WASM)이 마지막 저장본의 슬라이드 마스터와 일반 차트 등을 로컬에서 렌더링합니다. 원래 글꼴이 없으면 시스템 글꼴로 대체될 수 있으며, 기존 슬라이드 편집과 변환도 계속 사용할 수 있습니다.
+- **Word / 한글 문서**: `.docx`, `.hwpx` (KS X 6101 읽기·쓰기), `.hwp` (구형 5.x 바이너리 읽기 → `.hwpx`/`.docx` 저장) — 열자마자 `@rhwp/core`(HWP/HWPX SVG)와 `@silurus/ooxml`(DOCX) 기반 **`원본 양식` 직접 편집** 화면으로 진입하며, 무손실 국소 XML 패치(`richInPlaceDiff.ts`), 접이식 문서 목차 패널, 머리글·바닥글/하이퍼링크 팝오버, 글자 수·읽기 시간 상태바 및 인쇄·PDF 내보내기를 지원합니다.
+- **스프레드시트**: `.xlsx`, `.ods`(읽기 → `.xlsx` 저장), `.csv`, `.tsv` — 열자마자 **`원본 양식` 직접 편집**(`XlsxWysiwygOverlay`, 실행 취소/다시 실행, 원본 XML 보존 저장)으로 진입하며, 시트 간 수식(`SUMIFS`·`COUNTIFS`·`INDEX`/`MATCH`·`IFNA` 등)과 필요 시 **서식·구조 편집**으로 전환해 숫자 서식·셀 병합·행/열 삽입/삭제·첫 행 고정을 편집할 수 있습니다(구형 `.xls` 미지원).
+- **프레젠테이션**: `.pptx` — 열자마자 **`원본 양식` 직접 편집**(`PptxWysiwygOverlay`)으로 진입해 마스터·차트를 유지한 채 텍스트·표 셀·발표자 노트를 무손실 XML 패치하며, 실행 취소/다시 실행 동기화, 전체 화면 발표 모드, 필요 시 **구조 편집** 전환을 지원합니다.
 - **PDF**: `.pdf` — 렌더링, 사이드바 페이지 썸네일, 선택·드래그 이동·크기 조절(`signature`/`whiteout`/`highlight`) 가능한 텍스트·형광펜·펜·덮어쓰기·메모·손글씨 서명/도장 이미지 삽입, 페이지 회전·순서 변경·빈 페이지 삽입·병합 및 페이지 범위 추출
 - **텍스트 / 개발 문서**: `.md`, `.txt`, `.json`, `.yaml`, HTML/CSS/JS/TS/Python/XML 등 (객체 배열 JSON은 XLSX/CSV 변환 지원)
 
-DOCX의 **원본 양식**은 `@silurus/ooxml`로 마지막 저장본의 쪽 나눔, 여백, 머리글·바닥글, 표 등을 로컬에서 표시합니다. **텍스트 편집**으로 전환하면 기존 편집기를 사용합니다. 원본 보기에는 미저장 편집이 반영되지 않으며, 글꼴이 없거나 일부 요소를 지원하지 않으면 Word와 다르게 보일 수 있습니다.
-
-XLSX의 **원본 양식**은 `@silurus/ooxml`로 마지막 저장본의 시트, 셀 서식, 고정 행, 일반 차트 등을 읽기 전용으로 표시합니다. 값이나 수식은 **셀 편집**에서 변경합니다. 쪽 나눔은 인쇄 미리보기에서 확인할 수 있으며, 일부 Excel 기능이나 글꼴은 다르게 보일 수 있습니다.
+DOCX·HWPX·XLSX·PPTX 모두 별도 보기/편집 이중 탭 없이 **원본 양식 위에서 바로 문단·표 셀·수식·머리글/바닥글·노트를 직접 편집**하고 미수정 XML 파트를 그대로 보존해 저장합니다. 로컬 글꼴이 없거나 미지원 복합 개체가 있는 문서는 데스크톱 MS Office·한컴오피스와 차이가 있을 수 있습니다.
 
 ## 문서 간 변환 및 인쇄 미리보기
 - **통합 변환(상단 `변환` 메뉴 · CLI `convert` · MCP `opendocs_convert`)**:
@@ -57,13 +55,12 @@ XLSX의 **원본 양식**은 `@silurus/ooxml`로 마지막 저장본의 시트, 
   - 미저장 변경, 별도 용지 설정, PPTX 발표자 노트 또는 PDF 주석 변경을 포함하려면 **편집 내용**을 선택합니다. 원본에 용지 정보가 없는 CSV/TSV·Markdown·텍스트·JSON·YAML·코드는 현재 내용을 선택한 용지 설정으로 출력합니다.
 
 ## 원본 호환성 및 무손실 패치
-- **국소 XML 패치(`patchMode: "in-place-xml"`)**: 기존 DOCX·HWPX·PPTX의 텍스트·표 셀·머리글/바닥글·노트 수정과 XLSX의 셀 값·수식 수정(`set_cell` 무스타일·`set_range`, GUI 값 수정 저장 포함)은 원본 ZIP 패키지를 유지한 채 대상 XML만 수정합니다. 미수정 파트(`xl/styles.xml`, `xl/drawings/*`, `xl/printerSettings/*`, 테마, 미수정 시트 등)는 바이트 단위로 그대로 보존됩니다.
-- **재구성 저장(`model-rebuild`) 보호**: 국소 패치를 지원하지 않는 변경(`set_block`, `insert_block`, `add_slide`, `set_cell.style`, `merge_cells`, `add_sheet`, 배열 수식 수정 등)은 `model-rebuild`로 전환되며 원본 서식이나 레이아웃이 달라질 수 있습니다.
+- **국소 XML 패치(`patchMode: "in-place-xml"`)**: 기존 DOCX·HWPX·PPTX의 텍스트·표 셀·머리글/바닥글·노트 수정(GUI 직접 편집 저장 및 CLI/MCP 포함)과 XLSX의 셀 값·수식 수정(`set_cell` 무스타일·`set_range`, GUI 값 수정 저장 포함)은 기준선 스냅샷 대비 변경분만 추출해(`richInPlaceDiff.ts`, `xlsxInPlace.ts`, `inPlaceXml.ts`) 원본 ZIP 패키지의 대상 XML만 수정합니다. 미수정 파트(`word/comments.xml`, `word/styles.xml`, `Contents/header.xml`, `xl/styles.xml`, `xl/drawings/*`, `ppt/slideMasters/*`, 차트, 미수정 시트 등)는 바이트 단위로 보존되며, 무손실 패치가 성공한 GUI 저장은 `-edited` 강제 사본 없이 원본에 직접 저장합니다.
+- **재구성 저장(`model-rebuild`) 보호**: 국소 패치를 지원하지 않는 구조·서식·모호한 중복 문단 변경(`set_block`, `insert_block`, `add_slide`, `set_cell.style`, `merge_cells`, `add_sheet`, 배열 수식 수정 등)은 `model-rebuild`로 전환되며 원본 서식이나 레이아웃이 달라질 수 있습니다.
   - CLI/MCP는 `warnings`와 유실 위험 요소(`lostFeatures`)를 반환하고, `--out <새파일>`이나 `--allow-lossy-overwrite` 없이 서식 있는 원본을 덮어쓰려 하면 중단합니다.
-  - 앱 UI에서도 경고 배너를 띄우고 원본 보호를 위해 `<파일명>-edited.<확장자>` 기본 이름으로 '다른 이름으로 저장'으로 전환합니다.
+  - 앱 UI에서는 재구성이 꼭 필요한 경우에만 경고 배너를 띄우고 원본 보호를 위해 `<파일명>-edited.<확장자>` 기본 이름으로 '다른 이름으로 저장'으로 전환합니다.
   - CLI/MCP로 기존 파일을 덮어쓸 때는 `.opendocs-history/`에 자동 백업을 남기며 `rollback`으로 복원할 수 있습니다.
-- **검증 범위**: **15개 파일 309건의 자동 단위·통합 테스트**(`core.test.ts`, `canvas.test.ts`, `sheetSlide.test.ts`, `docAdapter.test.ts`, `sheetAdapter.test.ts`, `slideAdapter.test.ts`, `wysiwygDoc.test.ts`, `wysiwygXlsx.test.ts`, `wysiwygPptx.test.ts`, `formats.test.ts`, `agent.test.ts`, `pro.test.ts`, `rhwpRenderer.test.ts`, `printPageRange.test.ts`, `odsPrintSettings.test.ts`) 및 **38건의 Playwright GUI E2E 테스트**(HWPX/DOCX/XLSX/PPTX 원본 양식 직접 WYSIWYG 편집, 선택 쪽 PDF 저장, 한글 텍스트 추출, XLSX 머리글·바닥글·인쇄 영역·차트 및 바이트 보존 저장, 390×844 모바일 뷰포트, `@rhwp/core` 한글 `.hwpx` 축소 표시·편집 전환, `@silurus/ooxml` CSP 렌더링, 변환·인쇄 미리보기·덮어쓰기 보호·P2 UX 동작), ZIP 항목 SHA-256 비교, GenOffice·macOS Quick Look 교차 렌더링(실문서 35개 중 34개 CLI 검사 통과), macOS `.app` 번들 빌드, Android 릴리스 `.aab` 빌드, iOS `aarch64` `.xcarchive` 실기기 빌드·설치를 확인했습니다. Microsoft Office와 한컴오피스에서의 직접 교차 열기는 아직 검증하지 않았습니다.
-- **통합 Canvas 엔진 (`src/engine/`)**: 단일 좌표계 코어(`layout`, `hitTest`, `commands`, `history`), 한글 IME 프록시 기반 DPR `<canvas>` 문서 렌더러(`UnifiedDocCanvas`), 가시 셀 컬링 시트·벡터 슬라이드 Canvas(`UnifiedSheetCanvas`, `UnifiedSlideCanvas`), `GenOffice`식 `DirtyBlockTracker`, 그리고 `RichDocModel`·`WorkbookModel`·`PresentationModel` 양방향 어댑터/브리지를 포함합니다.
+- **검증 범위**: **10개 파일 95건의 자동 단위·통합 테스트**(`richInPlaceSave.test.ts`, `wysiwygDoc.test.ts`, `wysiwygXlsx.test.ts`, `wysiwygPptx.test.ts`, `formats.test.ts`, `agent.test.ts`, `pro.test.ts`, `rhwpRenderer.test.ts`, `printPageRange.test.ts`, `odsPrintSettings.test.ts`) 및 **38건의 Playwright GUI E2E 테스트**(HWPX/HWP/DOCX/XLSX/PPTX 원본 양식 기본 진입 및 직접 WYSIWYG 편집, 슬라이드·시트 이동 시 오탐 `dirty` 방지, 목차·머리글/바닥글·링크·발표 모드, 선택 쪽 PDF 저장, 한글 텍스트 추출, XLSX 머리글·바닥글·인쇄 영역·차트 및 바이트 보존 저장, 390×844 모바일 뷰포트, `@rhwp/core` 한글 렌더링, `@silurus/ooxml` CSP 렌더링, 변환·인쇄 미리보기·덮어쓰기 보호·P2 UX 동작), 4종 포맷 CLI `validate`/`inspect` + ZIP 항목 SHA-256 비교 + macOS Quick Look(`qlmanage`) `.docx`/`.xlsx`/`.pptx` 썸네일 생성 검증, macOS `.app` 번들 빌드, Android 릴리스 `.aab` 빌드, iOS `aarch64` `.xcarchive` 실기기 빌드·설치를 확인했습니다. 이 환경의 Mac에는 Microsoft Office와 한컴오피스가 설치되어 있지 않아 두 프로그램 GUI에서의 직접 교차 열기는 아직 검증하지 않았습니다.
 
 ## 실행 방법
 Node.js 20+와 `pnpm`이 필요합니다.

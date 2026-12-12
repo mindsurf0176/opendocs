@@ -32,8 +32,10 @@ import {
   AlertTriangle,
   Eye,
   Edit3,
+  StickyNote,
 } from 'lucide-react';
 import type { PresentationModel, SlideData, SlideElement } from '../types/document';
+import { patchPptxInPlace } from '../formats/inPlaceXml';
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
 import { PptxWysiwygOverlay } from '../components/PptxWysiwygOverlay';
@@ -44,6 +46,7 @@ interface PresentationEditorProps {
   dirty?: boolean;
   protectOriginal?: boolean;
   onChange: (next: PresentationModel) => void;
+  onSelectSlide?: (index: number) => void;
   findOpen: boolean;
   onFindOpenChange: (open: boolean) => void;
 }
@@ -57,9 +60,14 @@ export function PresentationEditor({
   dirty,
   protectOriginal,
   onChange,
+  onSelectSlide,
   findOpen,
   onFindOpenChange,
 }: PresentationEditorProps) {
+  const selectSlide = (idx: number) => {
+    if (onSelectSlide) onSelectSlide(idx);
+    else onChange({ ...model, activeSlideIndex: idx });
+  };
   const [layoutDocId, setLayoutDocId] = useState<string | null>(() =>
     model.originalBytes ? docId : null,
   );
@@ -75,6 +83,8 @@ export function PresentationEditor({
   const [selectedElId, setSelectedElId] = useState<string | null>(null);
   const [editingShapeId, setEditingShapeId] = useState<string | null>(null);
   const [presenting, setPresenting] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const notesRevRef = useRef(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [snapGuides, setSnapGuides] = useState<{ v?: number; h?: number } | null>(null);
@@ -397,6 +407,18 @@ export function PresentationEditor({
   };
 
   useEffect(() => {
+    if (!presenting) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPresenting(false);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [presenting]);
+
+  useEffect(() => {
     if (layoutActive || presenting || !selectedEl) return;
     const onKey = (e: KeyboardEvent) => {
       const targetEl = e.target as HTMLElement | null;
@@ -532,41 +554,281 @@ export function PresentationEditor({
   };
 
   const aspectClass = model.aspectRatio === '4:3' ? 'aspect-[4/3]' : 'aspect-video';
-  const switchToEdit = () => setLayoutDocId(null);
-  const modeSwitcher = (
-    <div role="group" aria-label="PPTX 보기 모드"
-      className="inline-flex items-center p-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-muted)] shrink-0">
-      {model.originalBytes && <button type="button" aria-pressed={layoutActive} data-testid="pptx-mode-layout"
-        className={`toolbar-seg ${layoutActive ? 'active' : ''}`}
-        onClick={() => {
-          setLayoutDocId(docId);
-          setSelectedElId(null);
-          setEditingShapeId(null);
-          setSearchQuery('');
-          onFindOpenChange(false);
-        }}>
-        <Eye className="w-3.5 h-3.5" /> 원본 양식
-      </button>}
-      <button type="button" aria-pressed={!layoutActive} data-testid="pptx-mode-edit"
-        className={`toolbar-seg ${!layoutActive ? 'active' : ''}`} onClick={switchToEdit}>
-        <Edit3 className="w-3.5 h-3.5" /> 슬라이드 편집
-      </button>
+  const slideshowModal = presenting && (
+    <div className="fixed inset-0 z-50 bg-zinc-950 flex flex-col items-center justify-center p-4">
+      <div className="absolute top-4 right-4 flex items-center gap-2 z-20">
+        <span className="text-xs text-zinc-300 font-mono tabular-nums px-2 py-1 rounded bg-white/10">
+          {slideIdx + 1} / {model.slides.length}
+        </span>
+        <button
+          type="button"
+          onClick={() => setPresenting(false)}
+          className="p-2 rounded-full bg-white/15 text-white hover:bg-white/25"
+          aria-label="발표 종료"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      <div
+        className={`relative w-full max-w-[1280px] ${aspectClass} rounded-md overflow-hidden shadow-2xl`}
+        style={{ backgroundColor: slide.background }}
+      >
+        {slide.elements.map((el) => (
+          <div
+            key={el.id}
+            style={{
+              position: 'absolute',
+              left: `${el.x}%`,
+              top: `${el.y}%`,
+              width: `${el.w}%`,
+              height: `${el.h}%`,
+            }}
+          >
+            {el.type === 'shape' && (
+              <div
+                className="w-full h-full flex items-center justify-center p-2.5 overflow-hidden"
+                style={{
+                  backgroundColor: el.fill,
+                  border: el.borderColor ? `1.5px solid ${el.borderColor}` : undefined,
+                  borderRadius:
+                    el.shapeKind === 'ellipse'
+                      ? '9999px'
+                      : el.shapeKind === 'roundRect'
+                        ? '12px'
+                        : '0px',
+                }}
+              >
+                {el.text && (
+                  <div
+                    className="w-full whitespace-pre-wrap leading-snug"
+                    style={{
+                      fontSize: `${(el.fontSize ?? 16) * 1.15}px`,
+                      fontWeight: el.bold ? 700 : 400,
+                      fontStyle: el.italic ? 'italic' : 'normal',
+                      textAlign: el.align ?? 'center',
+                      color: el.color ?? '#0F172A',
+                    }}
+                  >
+                    {el.text}
+                  </div>
+                )}
+              </div>
+            )}
+            {el.type === 'image' && el.imageDataUrl && (
+              <img src={el.imageDataUrl} alt="" className="w-full h-full object-contain" />
+            )}
+            {el.type === 'text' && (
+              <div
+                className="w-full h-full whitespace-pre-wrap p-2 leading-snug"
+                style={{
+                  fontSize: `${(el.fontSize ?? 18) * 1.15}px`,
+                  fontWeight: el.bold ? 700 : 400,
+                  fontStyle: el.italic ? 'italic' : 'normal',
+                  textAlign: el.align ?? 'left',
+                  color: el.color ?? '#0F172A',
+                }}
+              >
+                {el.text}
+              </div>
+            )}
+            {el.type === 'table' && el.tableRows && (
+              <table className="w-full h-full border-collapse text-sm bg-white text-zinc-900">
+                <tbody>
+                  {el.tableRows.map((row, rIdx) => (
+                    <tr key={rIdx} className={rIdx === 0 ? 'bg-slate-100 font-semibold' : ''}>
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="border border-slate-300 px-2 py-1.5">
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="mt-5 flex items-center gap-3">
+        <button
+          type="button"
+          disabled={slideIdx === 0}
+          onClick={() => selectSlide(Math.max(0, slideIdx - 1))}
+          className="inline-flex items-center gap-1 px-4 py-2 rounded-md bg-white/10 text-white text-sm disabled:opacity-30 hover:bg-white/20"
+        >
+          <ChevronLeft className="w-4 h-4" /> 이전
+        </button>
+        <button
+          type="button"
+          disabled={slideIdx === model.slides.length - 1}
+          onClick={() => selectSlide(Math.min(model.slides.length - 1, slideIdx + 1))}
+          className="inline-flex items-center gap-1 px-4 py-2 rounded-md bg-white/10 text-white text-sm disabled:opacity-30 hover:bg-white/20"
+        >
+          다음 <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
     </div>
   );
 
+  const switchToEdit = () => setLayoutDocId(null);
+  const switchToLayout = () => {
+    setLayoutDocId(docId);
+    setSelectedElId(null);
+    setEditingShapeId(null);
+    setSearchQuery('');
+    onFindOpenChange(false);
+  };
+  const modeSwitcher = !layoutActive && model.originalBytes ? (
+    <button
+      type="button"
+      aria-pressed={false}
+      data-testid="pptx-mode-layout"
+      className="toolbar-btn shrink-0"
+      onClick={switchToLayout}
+      title="원본 양식으로 돌아가기"
+    >
+      <Eye className="w-3.5 h-3.5" /> ← 원본 양식
+    </button>
+  ) : null;
+
+  const updateOriginalNotes = (notes: string) => {
+    const nextSlides = model.slides.map((s, idx) => (idx === slideIdx ? { ...s, notes } : s));
+    const nextModel: PresentationModel = {
+      ...model,
+      slides: nextSlides,
+      inPlaceLayoutPatched: false,
+    };
+    history.push(nextModel);
+    const rev = ++notesRevRef.current;
+    if (model.originalBytes) {
+      void patchPptxInPlace(model.originalBytes, [
+        { op: 'set_slide_notes', slide: slideIdx + 1, notes },
+      ]).then((res) => {
+        if (!res || notesRevRef.current !== rev) return;
+        onChange({ ...nextModel, originalBytes: res.bytes, inPlaceLayoutPatched: true });
+      });
+    }
+  };
+
   if (layoutActive && model.originalBytes) {
     return (
-      <div className="flex flex-col h-full min-h-0 relative">
-        <div className="editor-subbar flex items-center px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] shrink-0">
-          {modeSwitcher}
+      <div
+        className="flex flex-col h-full min-h-0 relative"
+        onKeyDown={(event) => {
+          const target = event.target as HTMLElement | null;
+          const tag = target?.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+          if ((event.metaKey || event.ctrlKey) && !event.altKey) {
+            const key = event.key.toLowerCase();
+            if (key === 'z' || key === 'y') {
+              event.preventDefault();
+              event.stopPropagation();
+              if (key === 'y' || event.shiftKey) history.redo();
+              else history.undo();
+            }
+          }
+        }}
+      >
+        <div className="editor-subbar flex items-center gap-1.5 px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
+          <button
+            type="button"
+            onClick={history.undo}
+            disabled={!history.canUndo}
+            className="toolbar-icon-btn disabled:opacity-35"
+            title="실행 취소 (Cmd/Ctrl+Z)"
+            aria-label="실행 취소"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={history.redo}
+            disabled={!history.canRedo}
+            className="toolbar-icon-btn disabled:opacity-35"
+            title="다시 실행 (Cmd/Ctrl+Shift+Z)"
+            aria-label="다시 실행"
+          >
+            <Redo2 className="w-4 h-4" />
+          </button>
+
+          <div className="toolbar-divider" />
+          <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium shrink-0">
+            원본 서식 유지
+          </span>
+
+          <div className="flex-1" />
+
+          <button
+            type="button"
+            data-testid="pptx-notes-toggle"
+            onClick={() => setNotesOpen((v) => !v)}
+            className={`toolbar-btn shrink-0 ${notesOpen ? 'active' : ''}`}
+            title="발표자 노트"
+          >
+            <StickyNote className="w-3.5 h-3.5" />
+            <span>노트</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setLayoutDocId(null);
+              onFindOpenChange(true);
+            }}
+            className={`toolbar-icon-btn ${findOpen ? 'active' : ''}`}
+            title="슬라이드 검색 (Cmd/Ctrl+F)"
+            aria-label="슬라이드 검색"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            aria-pressed={false}
+            data-testid="pptx-mode-edit"
+            onClick={switchToEdit}
+            className="toolbar-btn shrink-0"
+            title="도형·표·이미지 추가 및 레이아웃 구조 편집"
+          >
+            <Edit3 className="w-3.5 h-3.5" />
+            <span>구조 편집</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPresenting(true)}
+            className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 shrink-0"
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>발표</span>
+          </button>
         </div>
+
         <PptxWysiwygOverlay
           key={docId}
           model={model}
           dirty={Boolean(dirty)}
           onChange={(next) => (next.inPlaceLayoutPatched ? onChange(next) : history.push(next))}
+          onSelectSlide={selectSlide}
           onSwitchToEdit={switchToEdit}
         />
+
+        {notesOpen && (
+          <div className="border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2 shrink-0">
+            <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+              슬라이드 {slideIdx + 1} 발표자 노트
+            </div>
+            <textarea
+              aria-label="발표자 노트"
+              value={slide?.notes ?? ''}
+              onChange={(e) => updateOriginalNotes(e.target.value)}
+              rows={2}
+              placeholder="이 슬라이드의 발표자 메모를 입력하세요…"
+              className="w-full text-xs resize-none rounded border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+            />
+          </div>
+        )}
+
+        {slideshowModal}
       </div>
     );
   }
@@ -587,13 +849,13 @@ export function PresentationEditor({
           if (searchMatches.length === 0) return;
           const next = (activeMatchIdx - 1 + searchMatches.length) % searchMatches.length;
           setActiveMatchIdx(next);
-          onChange({ ...model, activeSlideIndex: searchMatches[next] });
+          selectSlide(searchMatches[next]);
         }}
         onNext={() => {
           if (searchMatches.length === 0) return;
           const next = (activeMatchIdx + 1) % searchMatches.length;
           setActiveMatchIdx(next);
-          onChange({ ...model, activeSlideIndex: searchMatches[next] });
+          selectSlide(searchMatches[next]);
         }}
       />
 
@@ -984,7 +1246,7 @@ export function PresentationEditor({
       </div>
 
       {/* Format-loss warning banner for model-rebuild saves on formatted PPTX */}
-      {dirty && protectOriginal && (model.preservedFeatures?.length ?? 0) > 0 && (
+      {dirty && protectOriginal && !model.inPlaceLayoutPatched && (model.preservedFeatures?.length ?? 0) > 0 && (
         <div
           role="alert"
           className="flex items-start gap-2 px-4 py-2 text-xs bg-amber-50 dark:bg-amber-950/40 border-b border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 shrink-0"
@@ -1008,7 +1270,7 @@ export function PresentationEditor({
               <div
                 key={s.id}
                 onClick={() => {
-                  onChange({ ...model, activeSlideIndex: idx });
+                  selectSlide(idx);
                   setSelectedElId(null);
                 }}
                 className={`group cursor-pointer rounded-md p-1.5 border transition-colors shrink-0 w-32 md:w-full ${
@@ -1296,130 +1558,7 @@ export function PresentationEditor({
       </div>
 
       {/* Fullscreen Presentation Mode Overlay */}
-      {presenting && (
-        <div className="fixed inset-0 z-50 bg-zinc-950 flex flex-col items-center justify-center p-4">
-          <div className="absolute top-4 right-4 flex items-center gap-2 z-20">
-            <span className="text-xs text-zinc-300 font-mono tabular-nums px-2 py-1 rounded bg-white/10">
-              {slideIdx + 1} / {model.slides.length}
-            </span>
-            <button
-              type="button"
-              onClick={() => setPresenting(false)}
-              className="p-2 rounded-full bg-white/15 text-white hover:bg-white/25"
-              aria-label="발표 종료"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          <div
-            className={`relative w-full max-w-[1280px] ${aspectClass} rounded-md overflow-hidden shadow-2xl`}
-            style={{ backgroundColor: slide.background }}
-          >
-            {slide.elements.map((el) => (
-              <div
-                key={el.id}
-                style={{
-                  position: 'absolute',
-                  left: `${el.x}%`,
-                  top: `${el.y}%`,
-                  width: `${el.w}%`,
-                  height: `${el.h}%`,
-                }}
-              >
-                {el.type === 'shape' && (
-                  <div
-                    className="w-full h-full flex items-center justify-center p-2.5 overflow-hidden"
-                    style={{
-                      backgroundColor: el.fill,
-                      border: el.borderColor ? `1.5px solid ${el.borderColor}` : undefined,
-                      borderRadius:
-                        el.shapeKind === 'ellipse'
-                          ? '9999px'
-                          : el.shapeKind === 'roundRect'
-                            ? '12px'
-                            : '0px',
-                    }}
-                  >
-                    {el.text && (
-                      <div
-                        className="w-full whitespace-pre-wrap leading-snug"
-                        style={{
-                          fontSize: `${(el.fontSize ?? 16) * 1.15}px`,
-                          fontWeight: el.bold ? 700 : 400,
-                          fontStyle: el.italic ? 'italic' : 'normal',
-                          textAlign: el.align ?? 'center',
-                          color: el.color ?? '#0F172A',
-                        }}
-                      >
-                        {el.text}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {el.type === 'image' && el.imageDataUrl && (
-                  <img src={el.imageDataUrl} alt="" className="w-full h-full object-contain" />
-                )}
-                {el.type === 'text' && (
-                  <div
-                    className="w-full h-full whitespace-pre-wrap p-2 leading-snug"
-                    style={{
-                      fontSize: `${(el.fontSize ?? 18) * 1.15}px`,
-                      fontWeight: el.bold ? 700 : 400,
-                      fontStyle: el.italic ? 'italic' : 'normal',
-                      textAlign: el.align ?? 'left',
-                      color: el.color ?? '#0F172A',
-                    }}
-                  >
-                    {el.text}
-                  </div>
-                )}
-                {el.type === 'table' && el.tableRows && (
-                  <table className="w-full h-full border-collapse text-sm bg-white text-zinc-900">
-                    <tbody>
-                      {el.tableRows.map((row, rIdx) => (
-                        <tr key={rIdx} className={rIdx === 0 ? 'bg-slate-100 font-semibold' : ''}>
-                          {row.map((cell, cIdx) => (
-                            <td key={cIdx} className="border border-slate-300 px-2 py-1.5">
-                              {cell}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-5 flex items-center gap-3">
-            <button
-              type="button"
-              disabled={slideIdx === 0}
-              onClick={() =>
-                onChange({ ...model, activeSlideIndex: Math.max(0, slideIdx - 1) })
-              }
-              className="inline-flex items-center gap-1 px-4 py-2 rounded-md bg-white/10 text-white text-sm disabled:opacity-30 hover:bg-white/20"
-            >
-              <ChevronLeft className="w-4 h-4" /> 이전
-            </button>
-            <button
-              type="button"
-              disabled={slideIdx === model.slides.length - 1}
-              onClick={() =>
-                onChange({
-                  ...model,
-                  activeSlideIndex: Math.min(model.slides.length - 1, slideIdx + 1),
-                })
-              }
-              className="inline-flex items-center gap-1 px-4 py-2 rounded-md bg-white/10 text-white text-sm disabled:opacity-30 hover:bg-white/20"
-            >
-              다음 <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
+      {slideshowModal}
     </div>
   );
 }
