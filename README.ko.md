@@ -4,10 +4,10 @@
   </a>
   <p><strong>한글부터 PDF까지, 파일을 올리지 않고 내 기기에서 편집하세요.</strong></p>
   <p>
-    <strong>설치 파일 · v0.1.1</strong> &nbsp; <a href="https://github.com/mindsurf0176/opendocs/releases/tag/v0.1.1">전체 파일</a><br>
-    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_universal.dmg">macOS (DMG)</a> &nbsp;·&nbsp;
-    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_x64-setup.exe" title="Windows x64 · 게시자 서명 없음">Windows (EXE)</a> &nbsp;·&nbsp;
-    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_amd64.AppImage" title="Linux x86-64 AppImage">Linux</a>
+    <strong>설치 파일 · v0.2.0</strong> &nbsp; <a href="https://github.com/mindsurf0176/opendocs/releases/tag/v0.2.0">전체 파일</a><br>
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.2.0/OpenDocs_0.2.0_universal.dmg">macOS (DMG)</a> &nbsp;·&nbsp;
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.2.0/OpenDocs_0.2.0_x64-setup.exe" title="Windows x64 · 게시자 서명 없음">Windows (EXE)</a> &nbsp;·&nbsp;
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.2.0/OpenDocs_0.2.0_amd64.AppImage" title="Linux x86-64 AppImage">Linux</a>
   </p>
   <p>
     <a href="README.md">English</a> &nbsp;·&nbsp;
