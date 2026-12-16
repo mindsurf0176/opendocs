@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { layoutFont, registerLayoutFont } from '../../platform/__tests__/layoutFont';
 import { Document, Packer, Paragraph, TextRun } from 'docx';
 import { openDocumentFromBytes } from '../index';
 import { applyRange } from '../nativeProjection';
@@ -18,7 +19,10 @@ async function form() {
         },
         children: [
           new Paragraph({
-            children: [new TextRun({ text: 'ID ', size: 24 }), new TextRun({ text: '123', size: 24 })],
+            children: [
+              new TextRun({ text: 'ID ', size: 24, font: layoutFont }),
+              new TextRun({ text: '123', size: 24, font: layoutFont }),
+            ],
           }),
         ],
       },
@@ -42,6 +46,8 @@ function change(m: RichDocumentModel, start: number, end: number, text: string) 
 }
 
 describe('locked document fitting', () => {
+  beforeAll(registerLayoutFont);
+
   it('tracks only inserted text after additional edits and never modifies the input', async () => {
     const a = await form();
     expect(a.layoutLocked).toBe(true);

@@ -299,7 +299,7 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
           name: 'opendocs_edit',
           arguments: {
             path: pptxPath,
-            ops: [{ op: 'replace_text', slide: 1, find: 'OpenDocs', replace: 'OpenDocs Studio' }],
+            ops: [{ op: 'replace_text', slide: 1, find: 'OpenDocs 통합 문서 플랫폼', replace: 'OpenDocs Studio' }],
           },
         },
       });
@@ -307,6 +307,10 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
         mcpResult<{ content: Array<{ text: string }> }>(pEditRes).content[0].text,
       );
       expect(pEdit.patchMode).toBe('in-place-xml');
+      const saved = await JSZip.loadAsync(await readFile(pptxPath));
+      const slide = await saved.file('ppt/slides/slide1.xml')!.async('string');
+      expect(slide).toContain('OpenDocs Studio');
+      expect(slide).not.toContain('OpenDocs 통합 문서 플랫폼');
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { layoutFont, registerLayoutFont } from './layoutFont';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import PptxGenJS from 'pptxgenjs';
@@ -9,7 +10,7 @@ import { verifyPptxLayout, verifyXlsxLayout } from '../sheetSlideLayout';
 async function slides() {
   const doc = new PptxGenJS();
   const page = doc.addSlide();
-  page.addText('Name', { x: 1, y: 1, w: 2, h: 0.42, fontSize: 16 });
+  page.addText('Name', { x: 1, y: 1, w: 2, h: 0.42, fontSize: 16, fontFace: layoutFont });
   page.addTable([[{ text: 'Label' }, { text: 'Value' }]], { x: 1, y: 2, w: 4, colW: [2, 2], rowH: 0.55, fontSize: 16 });
   page.addShape(doc.ShapeType.rect, { x: 1, y: 3, w: 2, h: 0.7, fill: { color: '1368af' } });
   doc.addSlide().addText('Fixed', { x: 0, y: 0, w: 5, h: 1 });
@@ -32,6 +33,8 @@ async function sheet() {
 }
 
 describe('PPTX locked save', () => {
+  beforeAll(registerLayoutFont);
+
   it('fits a normal table entry, catches table clipping and rejects shape overflow before write', async () => {
     const { source, model } = await slides();
     expect(await serializePptx(model)).toBe(model.originalBytes);
