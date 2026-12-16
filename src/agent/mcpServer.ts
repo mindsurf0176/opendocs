@@ -647,7 +647,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'opendocs', version: '0.1.0' },
+        serverInfo: { name: 'opendocs', version: '0.1.1' },
       },
     };
   }

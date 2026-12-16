@@ -78,7 +78,9 @@ jobs:
       - name: Package CLI & MCP server bundle
         run: |
           mkdir -p release-cli
-          cp dist-cli/opendocs.mjs README.md README.ko.md LICENSE THIRD-PARTY-LICENSES.md SECURITY.md CHANGELOG.md release-cli/
+          cp -R dist-cli release-cli/
+          cp package.json pnpm-lock.yaml README.md README.ko.md LICENSE THIRD-PARTY-LICENSES.md SECURITY.md CHANGELOG.md release-cli/
+          printf '%s\n' 'Use Node.js 20+ and pnpm 10. Run these commands in the extracted folder.' 'pnpm install --prod --frozen-lockfile' 'node dist-cli/opendocs.mjs --help' > release-cli/INSTALL.txt
           tar -czf opendocs-cli-${{ github.ref_name }}.tar.gz -C release-cli .
       - name: Upload CLI tarball to draft release
         env:

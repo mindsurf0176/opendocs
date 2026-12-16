@@ -339,7 +339,7 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
     const content = JSON.stringify(
       {
         app: 'OpenDocs',
-        version: '0.1.0',
+        version: '0.1.1',
         platforms: ['web', 'macos', 'windows', 'linux', 'ios', 'android'],
         formats: ['md', 'txt', 'json', 'yaml', 'docx', 'hwpx', 'hwp', 'xlsx', 'csv', 'pptx', 'pdf'],
         offlineFirst: true,

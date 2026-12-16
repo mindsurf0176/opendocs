@@ -637,7 +637,7 @@ export function App() {
   useEffect(() => {
     const win = window as unknown as Record<string, unknown>;
     win.__OPENDOCS_AGENT__ = {
-      version: '0.1.0',
+      version: '0.1.1',
       listTabs: () =>
         docs.map((d) => ({
           id: d.id,

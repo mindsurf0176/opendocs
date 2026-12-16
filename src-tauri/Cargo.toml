@@ -1,6 +1,6 @@
 [package]
 name = "opendocs"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-platform universal document reader and editor"
 license = "MIT"
 edition = "2021"
