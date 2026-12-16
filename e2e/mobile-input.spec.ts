@@ -7,14 +7,18 @@ import { ensureNodeDom } from '../src/agent/domEnv';
 import { serializeHwpx } from '../src/formats/hwpx';
 
 async function fixture(format: string, leadingParagraphs = 0) {
-  if (format === 'docx') return Packer.toBuffer(new Document({ sections: [{ children: [
-    new Paragraph('첫 문장'), new Paragraph('둘째 문장'),
-    new Table({ layout: TableLayoutType.FIXED, columnWidths: [4000, 4000], rows: [
-      new TableRow({ children: ['소속', '이름'].map(text => new TableCell({
-        width: { size: 4000, type: WidthType.DXA }, children: [new Paragraph(text)],
-      })) }),
-    ] }), new Paragraph('마지막 문장'),
-  ] }] }));
+  if (format === 'docx') return Packer.toBuffer(new Document({
+    // Use one bundled font for Hangul and spaces on both sides of the IME commit.
+    styles: { default: { document: { run: { font: 'Nanum Myeongjo' } } } },
+    sections: [{ children: [
+      new Paragraph('첫 문장'), new Paragraph('둘째 문장'),
+      new Table({ layout: TableLayoutType.FIXED, columnWidths: [4000, 4000], rows: [
+        new TableRow({ children: ['소속', '이름'].map(text => new TableCell({
+          width: { size: 4000, type: WidthType.DXA }, children: [new Paragraph(text)],
+        })) }),
+      ] }), new Paragraph('마지막 문장'),
+    ] }],
+  }));
   await ensureNodeDom();
   const bytes = await serializeHwpx('<p>위 문장</p>'.repeat(leadingParagraphs) + '<p>첫 문장</p><p>둘째 문장</p><table><tr><td>소속</td><td>이름</td></tr></table><p>마지막 문장</p>');
   if (format === 'hwpx') return Buffer.from(bytes);
@@ -74,9 +78,11 @@ test.describe('original input on touch screens', () => {
       await expect(page.locator('.ProseMirror p').first()).toHaveText('한글');
       await expect(page.locator('.ProseMirror p').nth(1)).toHaveText('둘째 문장');
       await expect(page.getByRole('toolbar', { name: '원본 입력 도구' })).toHaveCount(0);
-      const pending = page.waitForEvent('download');
-      await page.getByTitle('다른 이름으로 저장', { exact: true }).click();
-      const file = await pending;
+      const [file] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByTitle('다른 이름으로 저장', { exact: true }).click(),
+        expect(page.getByTestId('toast')).toContainText('저장 완료', { timeout: 10000 }),
+      ]);
       const saved = await readFile((await file.path())!);
       if (format === 'hwp') {
         const doc = new HwpDocument(saved);

@@ -85,8 +85,11 @@ for (const format of ['xlsx', 'pptx']) {
     } else {
       const book = new ExcelJS.Workbook();
       const sheet = book.addWorksheet('Form');
+      // Keep the label just beyond the column edge even on hosts with wider default columns.
+      sheet.getColumn('A').width = 8.75;
       sheet.getCell('A1').value = 'Name';
       sheet.getCell('B1').value = 'Total';
+      for (const ref of ['A1', 'B1']) sheet.getCell(ref).font = { name: 'Carlito', size: 11 };
       await openFile(page, 'fit.xlsx', Buffer.from(await book.xlsx.writeBuffer()));
       await page.getByRole('textbox', { name: '셀 값 또는 수식' }).fill('WWWWW');
       const reloaded = new ExcelJS.Workbook();
