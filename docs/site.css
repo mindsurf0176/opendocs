@@ -127,7 +127,18 @@ h1:lang(en) { font-size: clamp(39px, 4.45vw, 63px); line-height: 1.06; letter-sp
   line-height: 1.2;
 }
 .primary { color: white; background: var(--primary); box-shadow: 0 5px 12px #204ec421, inset 0 1px #ffffff29; }
-.primary .icon { margin-left: 4px; }
+.all-builds {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  min-height: 40px;
+  font-size: 14px;
+  color: var(--muted);
+}
+.all-builds .icon { width: 15px; transform: rotate(90deg); }
+.signature-note { display: block; color: var(--muted); font-size: 14px; margin-top: 12px; }
+.signature-note + .all-builds { margin-top: 0; }
 .outline { border-color: var(--edge); background: var(--paper); box-shadow: 0 2px 3px #12265707; }
 .folder { width: 112%; max-width: none; justify-self: center; user-select: none; }
 
@@ -219,6 +230,30 @@ body:has(dialog[open]) { overflow: hidden; }
 /* Reference and getting started */
 .split { display: grid; grid-template-columns: 39% minmax(0, 1fr); gap: 8%; padding-block: 76px; }
 .support { padding-block: 110px; }
+.downloads { margin-top: 30px; border-bottom: 1px solid var(--line); }
+.release-links { display: flex; gap: 22px; }
+.installers { list-style: none; margin: 0; padding: 0; }
+.installers li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 17px; }
+.installers li + li { border-top: 1px solid var(--line); }
+.installers h3 { font-size: 20px; line-height: 1.4; letter-spacing: -.035em; margin: 0; }
+.installers p { margin-top: 4px; color: var(--muted); font-size: 14px; }
+.installers p a { color: var(--blue); padding-block: 7px; text-decoration: underline; text-underline-offset: 3px; }
+.package {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: none;
+  min-width: 130px;
+  min-height: 46px;
+  padding: 0 12px;
+  color: var(--blue);
+  font-size: 15px;
+  font-weight: 630;
+  background: var(--pale);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+}
 h2 { letter-spacing: -.055em; font-size: clamp(30px, 3vw, 40px); line-height: 1.25; font-weight: 740; }
 .section-copy p { color: var(--body); line-height: 1.8; font-size: 17px; margin-block: 18px 13px; max-width: 42ch; }
 .more { font-weight: 620; color: var(--blue); min-height: 44px; }
@@ -256,6 +291,7 @@ footer .links { color: var(--body); font-size: 14px; }
   a:not(.btn, .preview):hover, .formats button:hover, .devices button:hover { color: var(--blue); }
   .links a:hover, .more:hover { text-decoration: underline; text-underline-offset: .25em; }
   .primary:hover { background: #1644c2; }
+  .package:hover { background: var(--wash); border-color: var(--blue); }
   .outline:hover { background: var(--pale); border-color: var(--muted); }
   .terminal button:hover { background: #344868; color: white; }
   .preview:hover .expand, dialog button:hover { background: var(--primary); }
@@ -263,8 +299,8 @@ footer .links { color: var(--body); font-size: 14px; }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
   a, button { transition: transform .16s; }
-  .primary .icon, .more .icon { transition: transform .2s; }
-  .primary:hover .icon { transform: translateX(3px); }
+  .primary .icon, .package .icon, .more .icon { transition: transform .2s; }
+  .primary:hover .icon, .package:hover .icon { transform: translateY(2px); }
   .more:hover .icon { transform: translate(2px,-2px); }
   .btn:active { transform: translateY(1px); }
 }
@@ -274,7 +310,8 @@ footer .links { color: var(--body); font-size: 14px; }
   .hero { padding-block: 52px; }
   .eyebrow { margin-bottom: 14px; }
   .lead { margin-top: 18px; font-size: 15px; }
-  .actions { margin-top: 24px; }
+  .actions { margin-top: 24px; gap: 8px; }
+  .actions .btn:lang(en) { padding-inline: 12px; gap: 6px; }
   .btn { min-height: 49px; font-size: 15px; padding-inline: 18px; }
   .folder { width: 115%; }
   .formats button { font-size: 15px; gap: 7px; }
@@ -317,6 +354,11 @@ footer .links { color: var(--body); font-size: 14px; }
   .tools .repo::before { margin-right: 7px; }
   .cover { background: radial-gradient(ellipse 62% 30% at 50% 70%, var(--halo), transparent); }
   .hero { display: flex; flex-direction: column; text-align: center; padding-block: 40px 20px; }
+  .all-builds { margin-top: 2px; font-size: 13px; }
+  .downloads { margin-top: 0; }
+  .installers h3 { font-size: 18px; }
+  .installers p { font-size: 13px; }
+  .package { min-width: 113px; padding-inline: 9px; font-size: 14px; gap: 6px; }
   .eyebrow { font-size: 14px; margin-bottom: 14px; }
   .eyebrow .icon { width: 16px; }
   h1 { font-size: clamp(32px, 9.35vw, 50px); line-height: 1.2; }
@@ -325,7 +367,7 @@ footer .links { color: var(--body); font-size: 14px; }
   .lead span { display: block; }
   .actions { gap: 10px; justify-content: center; margin-top: 22px; }
   .btn { font-size: 14px; min-height: 47px; padding-inline: 17px; gap: 7px; }
-  .folder { width: min(90%, 345px); margin-block: 12px 0; }
+  .folder { width: min(90%, 345px); margin-block: 0; }
   .gallery-tools { display: block; margin-bottom: 0; }
   .formats { gap: 2px; justify-content: space-between; }
   .formats button { flex: 1; flex-direction: column; font-size: 13px; line-height: 1.4; gap: 6px; padding-block: 5px; }
@@ -368,10 +410,11 @@ footer .links { color: var(--body); font-size: 14px; }
   .brand img { width: 30px; }
   .repo .icon { display: none; }
   .actions { gap: 7px; }
+  .actions .btn:lang(en) { padding-inline: 10px; }
   .btn { padding-inline: 12px; font-size: 13px; }
   .formats button { font-size: 12px; }
   .eyebrow { font-size: 13px; }
 }
 @media (max-width: 355px) {
-  #language .icon { display: none; }
+  #language .icon, .actions .outline .icon { display: none; }
 }

@@ -4,6 +4,12 @@
   </a>
   <p><strong>한글부터 PDF까지, 파일을 올리지 않고 내 기기에서 편집하세요.</strong></p>
   <p>
+    <strong>설치 파일 · v0.1.1</strong> &nbsp; <a href="https://github.com/mindsurf0176/opendocs/releases/tag/v0.1.1">전체 파일</a><br>
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_universal.dmg">macOS (DMG)</a> &nbsp;·&nbsp;
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_x64-setup.exe" title="Windows x64 · 게시자 서명 없음">Windows (EXE)</a> &nbsp;·&nbsp;
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_amd64.AppImage" title="Linux x86-64 AppImage">Linux</a>
+  </p>
+  <p>
     <a href="README.md">English</a> &nbsp;·&nbsp;
     <a href="https://mindsurf0176.github.io/opendocs/?lang=ko#features">편집 화면</a> &nbsp;·&nbsp;
     <a href="#실행-방법">실행 방법</a> &nbsp;·&nbsp;

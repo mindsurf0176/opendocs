@@ -15,7 +15,7 @@
   if (english) {
     document.documentElement.lang = 'en';
     document.title = 'OpenDocs — Offline editor for HWP, Office documents and PDF';
-    find('meta[name="description"]').content = 'Edit Hangul, Word, Excel, PowerPoint and PDF files on your device. Explore OpenDocs, run it locally and connect the CLI or MCP server.';
+    find('meta[name="description"]').content = 'Download OpenDocs for macOS, Windows or Linux. Edit Hangul, Word, Excel, PowerPoint and PDF files on your device.';
     all('[data-en]').forEach(el => { el.textContent = el.dataset.en; });
     all('[data-label-en]').forEach(el => el.setAttribute('aria-label', el.dataset.labelEn));
     all('[data-en-href]').forEach(el => { el.href = el.dataset.enHref; });
@@ -26,6 +26,29 @@
   switcher.lang = switcher.hreflang;
   switcher.href = '?lang=' + switcher.hreflang + location.hash;
   window.addEventListener('hashchange', () => { switcher.hash = location.hash; });
+
+  // Only offer a direct file for a matching desktop. Keep the full list for
+  // ambiguous platforms and iPads that identify themselves as Macs.
+  function desktopPackage() {
+    const agent = navigator.userAgent;
+    if (navigator.userAgentData?.mobile || /Android|iPhone|iPad|Mobile\/|CrOS/i.test(agent)) return;
+    if (/Mac/.test(navigator.platform) && navigator.maxTouchPoints < 2) return find('#mac');
+    if (/Win/.test(navigator.platform) && /Win64|WOW64|x86_64/.test(agent)) return find('#windows');
+    if (/Linux x86_64/.test(navigator.platform)) return find('#linux');
+  }
+  const build = desktopPackage();
+  if (build) {
+    const system = build.closest('li').querySelector('h3').textContent;
+    const action = find('#get-app');
+    action.href = build.href;
+    action.querySelector('span').textContent = system + (english ? ' download' : '용 다운로드');
+    if (build.id === 'windows') {
+      const note = document.createElement('span');
+      note.className = 'signature-note';
+      note.textContent = english ? 'Windows installers are unsigned.' : 'Windows 설치 파일에는 게시자 서명이 없습니다.';
+      action.closest('.actions').after(note);
+    }
+  }
 
   const menu = find('#menu');
   const nav = find('#navigation');

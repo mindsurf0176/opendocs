@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>OpenDocs — 한글부터 PDF까지, 오프라인 문서 편집기</title>
-  <meta name="description" content="한글, Word, Excel, PowerPoint, PDF를 기기에서 열고 편집하세요. OpenDocs의 편집 화면과 소스 실행 방법, CLI와 MCP 사용법을 확인하세요.">
+  <meta name="description" content="한글, Word, Excel, PowerPoint, PDF를 기기에서 열고 편집하세요. macOS, Windows, Linux용 OpenDocs 설치 파일을 제공합니다.">
   <link rel="canonical" href="https://mindsurf0176.github.io/opendocs/">
   <link rel="alternate" hreflang="ko" href="https://mindsurf0176.github.io/opendocs/?lang=ko">
   <link rel="alternate" hreflang="en" href="https://mindsurf0176.github.io/opendocs/?lang=en">
@@ -31,6 +31,7 @@
     <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
     <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.3" ry="9.5"/><path d="M3 12h18"/></symbol>
     <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3q0 2 2 2h12q2 0 2-2v-3"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></symbol>
     <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></symbol>
     <symbol id="bars" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
@@ -49,7 +50,7 @@
         <a href="#features" data-en="Editor">편집 화면</a>
         <a href="#formats" data-en="Formats">지원 형식</a>
         <a href="#agent" data-en="CLI &amp; MCP">개발자 도구</a>
-        <a href="#platforms" data-en="Get started">시작하기</a>
+        <a href="#downloads" data-en="Downloads">다운로드</a>
       </nav>
       <div class="tools">
         <a id="language" href="?lang=en" hreflang="en" lang="en" title="Switch to English">
@@ -77,14 +78,18 @@
             <span data-en="Your files stay on your device. No uploads.">파일은 서버에 올리지 않고 내 기기에서 처리합니다.</span>
           </p>
           <div class="actions">
-            <a class="btn primary" href="#platforms"><span data-en="Get started">시작하기</span>
-              <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>
+            <a id="get-app" class="btn primary" href="#downloads">
+              <svg class="icon" aria-hidden="true"><use href="#download"/></svg>
+              <span data-en="Get the app">설치 파일 받기</span>
             </a>
             <a class="btn outline" href="https://github.com/mindsurf0176/opendocs/archive/refs/heads/main.zip">
-              <svg class="icon" aria-hidden="true"><use href="#download"/></svg>
-              <span data-en="Download source">소스 다운로드</span>
+              <svg class="icon" aria-hidden="true"><use href="#code"/></svg>
+              <span data-en="Source ZIP">소스 코드</span>
             </a>
           </div>
+          <a class="all-builds" href="#downloads">v0.1.1 <span aria-hidden="true">·</span> macOS, Windows, Linux
+            <svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>
+          </a>
         </div>
         <img class="folder" src="assets/folder.svg" alt="" width="640" height="512" fetchpriority="high">
       </div>
@@ -144,6 +149,57 @@
       </dialog>
     </section>
 
+    <section id="downloads" class="wrap split downloads" aria-labelledby="downloads-title">
+      <div class="section-copy">
+        <h2 id="downloads-title" data-en="Desktop downloads">데스크톱 다운로드</h2>
+        <p data-en="Get the free, open-source edition of OpenDocs 0.1.1. Choose a file for your operating system.">무료 오픈소스 버전 OpenDocs 0.1.1입니다. 사용 중인 컴퓨터에 맞는 파일을 선택하세요.</p>
+        <div class="release-links">
+          <a class="more" href="https://github.com/mindsurf0176/opendocs/releases/tag/v0.1.1">
+            <span data-en="Release notes">릴리스 노트</span><svg class="icon" aria-hidden="true"><use href="#external"/></svg>
+          </a>
+          <a class="more" href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/SHA256SUMS.txt">
+            <span data-en="SHA-256 checksums">SHA-256 확인</span><svg class="icon" aria-hidden="true"><use href="#download"/></svg>
+          </a>
+        </div>
+        <a class="more" href="#platforms"><span data-en="Build from source">소스 코드로 실행하기</span><svg class="icon" aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+      <ul class="installers">
+        <li>
+          <div>
+            <h3>macOS</h3>
+            <p data-en="macOS 12 or later · Apple silicon and Intel · Notarized">macOS 12 이상 · Apple Silicon 및 Intel · Apple 공증</p>
+          </div>
+          <a id="mac" class="package" href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_universal.dmg">
+            <span class="sr">macOS </span>DMG<svg class="icon" aria-hidden="true"><use href="#download"/></svg>
+          </a>
+        </li>
+        <li>
+          <div>
+            <h3>Windows</h3>
+            <p>x64 <span aria-hidden="true">·</span> <span data-en="Unsigned">게시자 서명 없음</span> <span aria-hidden="true">·</span>
+              <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_x64_en-US.msi" data-en="MSI installer">MSI 설치 파일</a>
+            </p>
+          </div>
+          <a id="windows" class="package" href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_x64-setup.exe">
+            <span class="sr">Windows </span>EXE<svg class="icon" aria-hidden="true"><use href="#download"/></svg>
+          </a>
+        </li>
+        <li>
+          <div>
+            <h3>Linux</h3>
+            <p>x86-64 <span aria-hidden="true">·</span>
+              <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_amd64.deb">DEB</a>
+              <span aria-hidden="true">·</span>
+              <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs-0.1.1-1.x86_64.rpm">RPM</a>
+            </p>
+          </div>
+          <a id="linux" class="package" href="https://github.com/mindsurf0176/opendocs/releases/download/v0.1.1/OpenDocs_0.1.1_amd64.AppImage">
+            <span class="sr">Linux </span>AppImage<svg class="icon" aria-hidden="true"><use href="#download"/></svg>
+          </a>
+        </li>
+      </ul>
+    </section>
+
     <section id="formats" class="wrap split support" aria-labelledby="formats-title">
       <div class="section-copy">
         <h2 id="formats-title" data-en="Supported formats">지원 형식</h2>
@@ -170,7 +226,7 @@
     <div class="develop">
       <section id="platforms" class="wrap split" aria-labelledby="start-title">
         <div class="section-copy">
-          <h2 id="start-title" data-en="Run OpenDocs locally">내 기기에서 시작하기</h2>
+          <h2 id="start-title" data-en="Run from source">소스 코드로 실행하기</h2>
           <p data-en="With Git, Node.js 20 or later, and pnpm installed, run these commands in a terminal. Open the local address printed by Vite in your browser.">Git과 Node.js 20 이상, pnpm을 설치한 뒤 터미널에서 실행하세요. 마지막에 표시되는 로컬 주소를 브라우저에서 열면 됩니다.</p>
           <a class="more" href="https://github.com/mindsurf0176/opendocs/blob/main/README.ko.md#실행-방법"
              data-en-href="https://github.com/mindsurf0176/opendocs#quick-start">
