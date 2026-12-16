@@ -1,79 +1,120 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="OpenDocs Banner">
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="424" viewBox="0 0 1360 424" fill="none" role="img" aria-labelledby="brand-title">
+  <title id="brand-title">OpenDocs · HWPX, DOCX, XLSX, PPTX, PDF</title>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0b1120" />
-      <stop offset="55%" stop-color="#111a2e" />
-      <stop offset="100%" stop-color="#0f172a" />
-    </linearGradient>
-    <radialGradient id="glow" cx="22%" cy="50%" r="55%">
-      <stop offset="0%" stop-color="#2563eb" stop-opacity="0.34" />
-      <stop offset="100%" stop-color="#2563eb" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="glow2" cx="84%" cy="28%" r="45%">
-      <stop offset="0%" stop-color="#10b981" stop-opacity="0.16" />
-      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
-    </radialGradient>
-    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94a3b8" stroke-opacity="0.08" stroke-width="1" />
-    </pattern>
-    <clipPath id="iconClip">
-      <rect x="86" y="102" width="156" height="156" rx="34" />
-    </clipPath>
-    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="120%">
-      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.45" />
-    </filter>
+    <linearGradient id="paper" x1="0" y1=".3" x2="1" y2=".55"><stop stop-color="#f7faff"/><stop offset="1" stop-color="#dbeaff"/></linearGradient>
+    <symbol id="icon-sheet" viewBox="0 0 30 36"><path fill="currentColor" d="M5 0h13l11 11v20a5 5 0 0 1-5 5H5a5 5 0 0 1-5-5V5a5 5 0 0 1 5-5Z"></path><path fill="#fff" opacity=".54" d="M18 0v7a4 4 0 0 0 4 4h7Z"></path></symbol>
   </defs>
-
-  <rect width="1200" height="360" rx="24" fill="url(#bg)" />
-  <rect width="1200" height="360" rx="24" fill="url(#grid)" />
-  <rect width="1200" height="360" rx="24" fill="url(#glow)" />
-  <rect width="1200" height="360" rx="24" fill="url(#glow2)" />
-  <rect x="0.5" y="0.5" width="1199" height="359" rx="23.5" fill="none" stroke="#334155" stroke-opacity="0.7" />
-
-  <!-- Left App Icon -->
-  <g filter="url(#cardShadow)">
-    <rect x="86" y="102" width="156" height="156" rx="34" fill="#1d4ed8" />
-    <g clip-path="url(#iconClip)">
-      <rect x="86" y="102" width="156" height="156" fill="#2563eb" />
-      <!-- Document stack inside squircle -->
-      <rect x="128" y="138" width="78" height="92" rx="10" fill="#60a5fa" opacity="0.55" />
-      <rect x="118" y="128" width="78" height="92" rx="10" fill="#ffffff" />
-      <rect x="132" y="146" width="28" height="7" rx="3.5" fill="#2563eb" />
-      <rect x="132" y="164" width="50" height="6" rx="3" fill="#334155" />
-      <rect x="132" y="178" width="50" height="6" rx="3" fill="#475569" />
-      <rect x="132" y="192" width="36" height="6" rx="3" fill="#64748b" />
+  <rect width="100%" height="100%" rx="27" fill="url(#paper)"/>
+  <g transform="translate(88 100)" font-family="Inter, Helvetica Neue, Arial, sans-serif">
+    <text y="124" font-weight="750" font-size="132" letter-spacing="-7" fill="#101b32" textLength="651" lengthAdjust="spacingAndGlyphs">Open<tspan fill="#2354e1">Docs</tspan></text>
+    <g transform="translate(9 186) scale(1)" font-weight="600" fill="#40506a">
+      <g transform="translate(0 0)" color="rgb(10, 150, 226)"><use href="#icon-sheet" width="30" height="36"></use><path d="M10 13v2m-5 1h10m2-2v10m0-5h3m-11 6v3h9" stroke="white" fill="none" stroke-width="2"></path><ellipse cx="10" cy="20.5" rx="3.6" ry="2.3" fill="none" stroke="#fff" stroke-width="2"></ellipse><text x="41" y="28" font-size="26" letter-spacing="-.5">HWPX</text></g>
+      <g transform="translate(149 0)" color="rgb(44, 96, 237)"><use href="#icon-sheet" width="30" height="36"></use><path stroke="white" stroke-width="2.8" fill="none" d="M6 15l3.8 12h1.5l3-9h.4l3 9h1.5L23 15"></path><text x="41" y="28" font-size="26" letter-spacing="-.5">DOCX</text></g>
+      <g transform="translate(294 0)" color="rgb(7, 153, 104)"><use href="#icon-sheet" width="30" height="36"></use><path d="M7 15h15v12H7zm0 6h15m-9-6v12" stroke="#fff" stroke-width="2" fill="none"></path><text x="41" y="28" font-size="26" letter-spacing="-.5">XLSX</text></g>
+      <g transform="translate(429 0)" color="rgb(237, 98, 59)"><use href="#icon-sheet" width="30" height="36"></use><path d="M14 14v8h8a8 8 0 1 1-8-8Zm2-1a7 7 0 0 1 7 7h-7Z" fill="white"></path><text x="41" y="28" font-size="26" letter-spacing="-.5">PPTX</text></g>
+      <g transform="translate(562 0)" color="rgb(226, 61, 76)"><use href="#icon-sheet" width="30" height="36"></use><path d="M8 16h7m-7 5h13M8 26h10" stroke="white" stroke-linecap="round" stroke-width="2.4"></path><text x="41" y="28" font-size="26" letter-spacing="-.5">PDF</text></g>
     </g>
   </g>
-
-  <!-- Title & Copy -->
-  <g font-family="-apple-system, BlinkMacSystemFont, 'Pretendard', 'Segoe UI', sans-serif">
-    <rect x="282" y="84" width="266" height="28" rx="14" fill="#172554" stroke="#3b82f6" stroke-opacity="0.45" />
-    <circle cx="300" cy="98" r="4" fill="#34d399" />
-    <text x="314" y="103" fill="#93c5fd" font-size="13" font-weight="600">100% LOCAL · OFFLINE-FIRST · MIT</text>
-
-    <text x="282" y="170" fill="#f8fafc" font-size="62" font-weight="800" letter-spacing="-1.5">OpenDocs</text>
-    <text x="282" y="212" fill="#cbd5e1" font-size="22" font-weight="500">HWP · HWPX · DOCX · XLSX · PPTX · PDF · Markdown</text>
-    <text x="282" y="246" fill="#94a3b8" font-size="17" font-weight="400">Universal Offline Document Workspace &amp; Lossless XML CLI / MCP Server</text>
+  <g transform="translate(754 9) scale(.79)">
+  <defs>
+    <linearGradient id="back" x1="0" y1="0" x2=".3" y2="1">
+      <stop stop-color="#76c1ff"/>
+      <stop offset=".36" stop-color="#2984fd"/>
+      <stop offset="1" stop-color="#133bbf"/>
+    </linearGradient>
+    <linearGradient id="page" x1=".1" y1="0" x2=".8" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".38" stop-color="#fafcff"/>
+      <stop offset="1" stop-color="#c5d7f8"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1=".5" x2="1" y2=".2">
+      <stop stop-color="#dce6fb"/>
+      <stop offset="1" stop-color="#f8fcff"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".12" y1="0" x2=".4" y2="1">
+      <stop stop-color="#7cd3ff"/>
+      <stop offset=".17" stop-color="#479fff"/>
+      <stop offset=".54" stop-color="#2675ff"/>
+      <stop offset="1" stop-color="#103edb"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2=".94" y2=".25">
+      <stop stop-color="#fff" stop-opacity=".38"/>
+      <stop offset=".37" stop-color="#fff" stop-opacity=".02"/>
+      <stop offset=".8" stop-color="#003dde" stop-opacity=".1"/>
+      <stop offset="1" stop-color="#00269c" stop-opacity=".3"/>
+    </linearGradient>
+    <linearGradient id="rim" x1=".3" y1="0" x2=".37" y2=".98">
+      <stop stop-color="#e6faff"/>
+      <stop offset=".38" stop-color="#6bbaff"/>
+      <stop offset="1" stop-color="#2259fb"/>
+    </linearGradient>
+    <linearGradient id="mark" x1=".2" y1="0" x2=".38" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#daeeff"/>
+    </linearGradient>
+    <filter id="blur" x="-.5" y="-2" width="2" height="5" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="15"/>
+    </filter>
+    <filter id="shadow" x="-.35" y="-.25" width="1.7" height="1.6" color-interpolation-filters="sRGB">
+      <feDropShadow dx="3" dy="6" stdDeviation="10" flood-color="#163e88" flood-opacity=".2"/>
+      <feDropShadow dx=".5" dy="2" stdDeviation="2" flood-color="#042b65" flood-opacity=".09"/>
+    </filter>
+    <filter id="depth" x="-.3" y="-.4" width="1.6" height="2" color-interpolation-filters="sRGB">
+      <feDropShadow dx="1" dy="-5" stdDeviation="12" flood-color="#153880" flood-opacity=".16"/>
+    </filter>
+    <filter id="edge" x="-.4" y="-.4" width="1.8" height="1.8" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#153880" flood-opacity=".2"/>
+    </filter>
+    <path id="sheet" d="M18 0h130l46 45v215q0 18-18 18H18q-18 0-18-18V18Q0 0 18 0Z" fill="url(#page)" stroke="#fff" stroke-width="2"/>
+    <path id="corner" d="M147 0v29q0 17 17 17h30Z" fill="url(#fold)" filter="url(#edge)"/>
+    <path id="pocket" d="M120 240q-2-24 23-24h106c15 0 21 5 32 17l9 10q11 13 30 13h206q25 0 21 26l-27 134q-5 27-32 27H170q-26 0-29-26Z"/>
+  </defs>
+  <ellipse cx="321" cy="453" rx="184" ry="18" fill="#1549c8" opacity=".25" filter="url(#blur)"/>
+  <g transform="rotate(-6 320 271)">
+    <path d="M105 157q0-25 25-25h105q14 0 25 12l14 15q7 8 21 8h193q26 0 26 25l-1 229q0 23-26 23H167q-26 0-29-24Z" fill="url(#back)" stroke="#589eff" stroke-width="3"/>
+    <g transform="translate(210 46) rotate(4 97 140)" filter="url(#shadow)">
+      <use href="#sheet"/>
+      <use href="#corner"/>
+      <path d="M24 29h68" stroke="#079f77" stroke-linecap="round" stroke-width="10"/>
+      <g stroke="#c8e4df" stroke-width="1.5">
+        <path d="M23 58h146v95H23zm0 24h146M23 106h146M23 130h146M60 58v95M97 58v95M134 58v95"/>
+      </g>
+      <path d="m30 127 40-26 28 7 36-32 26 5v72H30Z" fill="#51d5a2" opacity=".24"/>
+      <path d="m30 127 40-26 28 7 36-32 26 5" stroke="#05ad7e" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
+      <g fill="#fff" stroke="#02aa76" stroke-width="4">
+        <circle cx="70" cy="101" r="5"/><circle cx="98" cy="108" r="5"/><circle cx="134" cy="76" r="5"/>
+      </g>
+    </g>
+    <g transform="translate(119 94) rotate(-12 97 140)" filter="url(#shadow)">
+      <use href="#sheet"/>
+      <use href="#corner"/>
+      <g fill="#2963e8">
+        <path d="M35 29h11v6H35zM21 38h39v6H21zM40 46a14 11 0 1 0 0 22 14 11 0 1 0 0-22Zm0 6a6 5 0 1 1 0 10 6 5 0 1 1 0-10Z" fill-rule="evenodd"/>
+        <path d="M65 31h8v15h9v7h-9v18h-8zM33 71h8v8h34v7H33z"/>
+      </g>
+      <g stroke-linecap="round" stroke-width="7">
+        <path d="M99 64h51M99 82h34" stroke="#80b2fc"/>
+        <path d="M27 106h139M27 127h126M27 148h139M27 169h88" stroke="#bdd2f2"/>
+      </g>
+    </g>
+    <g transform="translate(338 108) rotate(17 97 140)" filter="url(#shadow)">
+      <use href="#sheet"/>
+      <use href="#corner"/>
+      <path d="M28 30h72" stroke="#ff7346" stroke-width="9" stroke-linecap="round"/>
+      <path d="M67 57a39 39 0 1 0 39 39H67Z" fill="#ff673f"/>
+      <path d="M73 52v38h39a38 38 0 0 0-39-38Z" fill="#ffba66"/>
+      <path d="M129 87h36M129 105h26M129 123h35M29 158h125" stroke="#eccbc2" stroke-linecap="round" stroke-width="7"/>
+      <path d="M67 96 38 122a39 39 0 0 0 68-26Z" fill="#ff8e52"/>
+    </g>
+    <use href="#pocket" transform="translate(-2 5)" fill="#184bdb" stroke="#123aca" stroke-width="2" filter="url(#depth)"/>
+    <use href="#pocket" fill="url(#front)"/>
+    <use href="#pocket" fill="url(#gloss)" stroke="url(#rim)" stroke-width="3"/>
+    <path d="m124 244 21 169q3 25 28 25h243" stroke="#affaff" stroke-width="1.5" opacity=".26"/>
+    <g transform="translate(294 294) skewX(-4)" filter="url(#edge)">
+      <rect x="7" y="7" width="61" height="78" rx="9" fill="#d8efff" opacity=".52"/>
+      <rect width="61" height="78" rx="9" fill="url(#mark)"/>
+      <path d="M13 17h19M13 33h35M13 44h35M13 55h26" stroke="#2c71ef" stroke-width="5" stroke-linecap="round"/>
+    </g>
   </g>
-
-  <!-- Format Pills Bottom Row -->
-  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700">
-    <rect x="282" y="272" width="84" height="30" rx="8" fill="#172554" />
-    <text x="324" y="292" fill="#93c5fd" text-anchor="middle">HWP / X</text>
-
-    <rect x="376" y="272" width="76" height="30" rx="8" fill="#172554" />
-    <text x="414" y="292" fill="#93c5fd" text-anchor="middle">DOCX</text>
-
-    <rect x="462" y="272" width="76" height="30" rx="8" fill="#064e3b" />
-    <text x="500" y="292" fill="#6ee7b7" text-anchor="middle">XLSX</text>
-
-    <rect x="548" y="272" width="76" height="30" rx="8" fill="#78350f" />
-    <text x="586" y="292" fill="#fcd34d" text-anchor="middle">PPTX</text>
-
-    <rect x="634" y="272" width="68" height="30" rx="8" fill="#881337" />
-    <text x="668" y="292" fill="#fda4af" text-anchor="middle">PDF</text>
-
-    <rect x="712" y="272" width="118" height="30" rx="8" fill="#1e293b" stroke="#334155" />
-    <text x="771" y="292" fill="#e2e8f0" text-anchor="middle">11-Tool MCP</text>
   </g>
 </svg>

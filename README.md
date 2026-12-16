@@ -1,33 +1,21 @@
 <div align="center">
-  <img src="docs/assets/banner.svg" alt="OpenDocs" width="100%" />
-  <h1>OpenDocs</h1>
-  <p><strong>Offline-first universal document workspace &amp; AI-agent document toolkit (CLI · MCP · Live Bridge)</strong></p>
+  <a href="https://mindsurf0176.github.io/opendocs/?lang=en">
+    <img src="docs/assets/banner.svg" alt="OpenDocs — offline editor for Hangul, Word, Excel, PowerPoint and PDF files" width="100%">
+  </a>
+  <p><strong>Edit Hangul, Office and PDF files on your device. No uploads required.</strong></p>
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb.svg" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Tauri-v2-24C8DB.svg" alt="Tauri v2" />
-    <img src="https://img.shields.io/badge/MCP-11%20Tools-10b981.svg" alt="MCP 11 Tools" />
-    <img src="https://img.shields.io/badge/Tests-95%20Unit%20%7C%2038%20E2E-16a34a.svg" alt="95 Unit and 38 E2E Tests" />
-    <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20Web%20%7C%20CLI-0f172a.svg" alt="Platforms" />
-  </p>
-  <p>
-    English | <a href="README.ko.md">한국어</a> ·
-    <a href="https://mindsurf0176.github.io/opendocs/">Project Page</a> ·
-    <a href="docs/agent-guide.md">Agent Guide</a> ·
-    <a href="PRIVACY.md">Privacy</a>
+    <a href="README.ko.md">한국어</a> &nbsp;·&nbsp;
+    <a href="https://mindsurf0176.github.io/opendocs/?lang=en#features">Explore the editor</a> &nbsp;·&nbsp;
+    <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+    <a href="docs/agent-guide.md">CLI &amp; MCP</a> &nbsp;·&nbsp;
+    <a href="PRIVACY.md">Privacy</a> &nbsp;·&nbsp;
+    <a href="LICENSE">MIT License</a>
   </p>
 </div>
 
-Open, inspect, edit, and save Word (`.docx`), Hangul (`.hwpx`, `.hwp`), Excel (`.xlsx`, `.ods`, `.csv`, `.tsv`), PowerPoint (`.pptx`), PDF (`.pdf`), and developer text formats locally with no cloud upload.
+OpenDocs lets you edit a paragraph on a page, update a spreadsheet, present slides and sign PDFs. The editor, CLI and MCP server share the same document engine.
 
-## Screenshots
-
-| Desktop — Workspace | Desktop — Spreadsheet (XLSX) |
-| :---: | :---: |
-| <img src="docs/assets/mac-home.png" alt="OpenDocs Desktop Workspace" width="380" /> | <img src="docs/assets/mac-xlsx.png" alt="OpenDocs XLSX Editor" width="380" /> |
-
-| iOS — Workspace | iOS — Hangul (HWPX) | iOS — Spreadsheet (XLSX) |
-| :---: | :---: | :---: |
-| <img src="docs/assets/ios-home.png" alt="OpenDocs iOS Workspace" width="200" /> | <img src="docs/assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" width="200" /> | <img src="docs/assets/ios-xlsx.png" alt="OpenDocs iOS XLSX" width="200" /> |
+[![OpenDocs showing a garden walk presentation on desktop and the Word event guide on mobile](docs/assets/workspace.webp)](https://mindsurf0176.github.io/opendocs/?lang=en#features)
 
 ## Supported Formats
 

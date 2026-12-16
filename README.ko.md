@@ -1,33 +1,21 @@
 <div align="center">
-  <img src="docs/assets/banner.svg" alt="OpenDocs" width="100%" />
-  <h1>OpenDocs</h1>
-  <p><strong>오프라인 통합 문서 워크스페이스 · AI 에이전트 문서 도구 (CLI · MCP · Live Bridge)</strong></p>
+  <a href="https://mindsurf0176.github.io/opendocs/?lang=ko">
+    <img src="docs/assets/banner.svg" alt="OpenDocs — 한글, 워드, 엑셀, 파워포인트, PDF를 위한 오프라인 문서 편집기" width="100%">
+  </a>
+  <p><strong>한글부터 PDF까지, 파일을 올리지 않고 내 기기에서 편집하세요.</strong></p>
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563eb.svg" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Tauri-v2-24C8DB.svg" alt="Tauri v2" />
-    <img src="https://img.shields.io/badge/MCP-11%20Tools-10b981.svg" alt="MCP 11 Tools" />
-    <img src="https://img.shields.io/badge/Tests-95%20Unit%20%7C%2038%20E2E-16a34a.svg" alt="95 Unit and 38 E2E Tests" />
-    <img src="https://img.shields.io/badge/Platforms-macOS%20%7C%20iOS%20%7C%20Web%20%7C%20CLI-0f172a.svg" alt="Platforms" />
-  </p>
-  <p>
-    <a href="README.md">English</a> | 한국어 ·
-    <a href="https://mindsurf0176.github.io/opendocs/">프로젝트 페이지</a> ·
-    <a href="docs/agent-guide.md">에이전트 가이드</a> ·
-    <a href="PRIVACY.md">개인정보 처리방침</a>
+    <a href="README.md">English</a> &nbsp;·&nbsp;
+    <a href="https://mindsurf0176.github.io/opendocs/?lang=ko#features">편집 화면</a> &nbsp;·&nbsp;
+    <a href="#실행-방법">실행 방법</a> &nbsp;·&nbsp;
+    <a href="docs/agent-guide.md">CLI와 MCP</a> &nbsp;·&nbsp;
+    <a href="PRIVACY.md">개인정보 처리방침</a> &nbsp;·&nbsp;
+    <a href="LICENSE">MIT 라이선스</a>
   </p>
 </div>
 
-여러 포맷의 문서를 서버 전송 없이 오프라인으로 열고 편집·저장할 수 있는 통합 문서 워크스페이스이자, 같은 포맷 엔진(`src/formats/`)을 공유하는 AI 에이전트 문서 도구(CLI · MCP · Live Bridge)입니다.
+OpenDocs에서 문서의 문단을 고치고 예산표를 계산하거나, 슬라이드를 발표하고 PDF에 서명할 수 있습니다. 편집기와 CLI, MCP 서버는 같은 문서 엔진을 사용합니다.
 
-## 스크린샷
-
-| 데스크톱 — 홈 | 데스크톱 — 스프레드시트(XLSX) |
-| :---: | :---: |
-| <img src="docs/assets/mac-home.png" alt="OpenDocs Desktop 홈" width="380" /> | <img src="docs/assets/mac-xlsx.png" alt="OpenDocs XLSX 편집기" width="380" /> |
-
-| iOS — 홈 | iOS — 한글(HWPX) | iOS — 스프레드시트(XLSX) |
-| :---: | :---: | :---: |
-| <img src="docs/assets/ios-home.png" alt="OpenDocs iOS 홈" width="200" /> | <img src="docs/assets/ios-hwpx.png" alt="OpenDocs iOS HWPX" width="200" /> | <img src="docs/assets/ios-xlsx.png" alt="OpenDocs iOS XLSX" width="200" /> |
+[![데스크톱에서 서울 정원 산책 발표 자료를 열고 모바일에서 워드 운영 안내문을 연 OpenDocs 화면](docs/assets/workspace.webp)](https://mindsurf0176.github.io/opendocs/?lang=ko#features)
 
 ## 지원 포맷
 - **Word / 한글 문서**: `.docx`, `.hwpx` (KS X 6101 읽기·쓰기), `.hwp` (구형 5.x 바이너리 읽기 → `.hwpx`/`.docx` 저장) — 열자마자 `@rhwp/core`(HWP/HWPX SVG)와 `@silurus/ooxml`(DOCX) 기반 **`원본 양식` 직접 편집** 화면으로 진입하며, 무손실 국소 XML 패치(`richInPlaceDiff.ts`), 접이식 문서 목차 패널, 머리글·바닥글/하이퍼링크 팝오버, 글자 수·읽기 시간 상태바 및 인쇄·PDF 내보내기를 지원합니다.
