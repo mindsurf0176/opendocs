@@ -54,9 +54,15 @@ OpenDocs incorporates the following open-source libraries under permissive licen
 - `tauri`, `tauri-plugin-dialog`, `tauri-plugin-fs`, `serde`, `serde_json` — MIT OR Apache-2.0
 - macOS printing: `block2`, `dispatch2`, `objc2`, `objc2-app-kit`, `objc2-foundation`, and `objc2-web-kit` — MIT OR Apache-2.0; `tempfile` — MIT OR Apache-2.0; `tokio` — MIT.
 
-## Noto Sans KR Print Text Font
-- The searchable PDF text layer uses a static, subsetted Noto Sans KR font, derived from the [upstream Noto CJK family](https://github.com/notofonts/noto-cjk), under the SIL Open Font License 1.1. The font is not used to repaint the visible document.
+## Bundled PDF resources
+- The web and native builds ship PDF.js character maps and standard font data from the installed `pdfjs-dist` package. The original notices are included at `pdfjs/cmaps/LICENSE`, `pdfjs/standard_fonts/LICENSE_FOXIT` and `pdfjs/standard_fonts/LICENSE_LIBERATION`.
+
+## Bundled document fonts
+- The searchable PDF text layer uses a static, subsetted Noto Sans KR font, derived from the [upstream Noto CJK family](https://github.com/notofonts/noto-cjk), under the SIL Open Font License 1.1. This font also provides a local fallback for missing Korean sans-serif faces.
 - The license is available at `src/assets/fonts/NotoSansKR-OFL.txt` and in web and Tauri builds at `licenses/noto-sans-kr.txt`.
+- [Nanum Myeongjo Regular](https://github.com/google/fonts/tree/main/ofl/nanummyeongjo), copyright 2010 NHN Corporation, is bundled unmodified as a local fallback for missing Korean serif faces. See `src/assets/fonts/NanumMyeongjo-OFL.txt` or `licenses/nanum-myeongjo.txt` for its SIL Open Font License 1.1.
+
+- [Carlito](https://github.com/google/fonts/tree/main/ofl/carlito) (copyright 2013 The Carlito Project Authors) and [Caladea](https://github.com/google/fonts/tree/main/ofl/caladea) (copyright 2012 The Caladea Project Authors) are bundled unmodified in regular, bold, italic and bold italic. Their SIL Open Font License 1.1 notices are in `src/assets/fonts/Carlito-OFL.txt` and `Caladea-OFL.txt`, shipped as `licenses/carlito.txt` and `licenses/caladea.txt`.
 
 ## @rhwp/core WebAssembly Engine Notices
 - `@rhwp/core` (v0.9.2, MIT) compiles permissive open-source Rust crates (`wasm-bindgen`, `quick-xml`, `cfb`, `flate2`, `encoding_rs`, `usvg`, `svg2pdf`, `resvg`, `ttf-parser`, etc.) and embedded permissive decoders to WebAssembly. Full upstream crate/font notices are included in `@rhwp/core/notices/THIRD_PARTY_LICENSES.md`.

@@ -4,6 +4,18 @@ All notable changes to OpenDocs will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-16
+
+- Navigate Hangul and Word fields above the mobile keyboard, magnify the caret context and commit composition on Done. Keep tap positions stable while zooming and verify merged blank cells in large Word forms.
+- Check edits on A3 pages at 300 dpi in batches and detect missing text. Compare the position, line and occurrence count of text in exported PDF pairs.
+- Save drafts during continuous typing, check pending writes on Mac window close and offer separate original and copy destinations on iPhone.
+- Save drafts per tab. Report failed writes and recover up to five earlier versions as copies. Recent documents now load from a metadata index with optional hiding and retention controls.
+- Stage native local files beside the destination before replacement. Preserve the existing file on write failure.
+- Check edits against preserved package parts, all-page output and a 300 dpi detail pass. Compare local font file fingerprints and text widths. Verify batches of paired source and print bundles offline.
+- Place the caret from a tap on either side of a text line or inside a table cell in DOCX, HWP and HWPX. Navigate cells with Tab and Shift+Tab. Zoom Word pages and edit verified empty lines and cells.
+- Scroll mobile input into view, defer offscreen Hangul and PDF pages, and bound concurrent PDF text extraction.
+- Check mobile Pro access consistently for conversion, signatures and page extraction. Keep the prior entitlement when a store query fails.
+
 ## [0.1.1] - 2026-12-16
 
 - Edit Hangul and Word text, spreadsheet cells and slides in the original layout.

@@ -1,9 +1,12 @@
+import { useDocumentFonts } from '../hooks/useDocumentFonts';
+import { officeOptions } from '../platform/documentFonts';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { CellAddress, XlsxViewer } from '@silurus/ooxml/xlsx';
 import JSZip from 'jszip';
 import type { SheetData, WorkbookModel } from '../types/document';
-import { cellKey, colIndexToLetter, evaluateCellValue } from '../formats/spreadsheet';
-import { patchXlsxCellsInPlace, planXlsxModelInPlacePatch } from '../formats/xlsxInPlace';
+import {
+  cellKey, colIndexToLetter, editSheetCell, evaluateCellValue, originalWorkbook, patchWorkbookModel,
+} from '../formats/spreadsheet';
 
 export interface XlsxCellPosition { row: number; col: number }
 
@@ -23,32 +26,26 @@ export function xlsxCellRef(position: XlsxCellPosition): string {
 
 export function updateLiveXlsxCell(model: WorkbookModel, sheetName: string, position: XlsxCellPosition, raw: string): WorkbookModel {
   const sheet = model.sheets.find((item) => item.name === sheetName);
-  if (!sheet || !xlsxCellPosition({ row: position.row + 1, col: position.col + 1 })) return model;
-  const key = cellKey(position.row, position.col);
-  if ((sheet.cells[key]?.raw ?? '') === raw) return model;
-  const cells = { ...sheet.cells };
-  if (!raw && !cells[key]?.style) delete cells[key];
-  else cells[key] = { ...cells[key], raw };
-  return { ...model, sheets: model.sheets.map((item) => item === sheet ? {
-    ...sheet, cells, rowCount: Math.max(sheet.rowCount, position.row + 1), colCount: Math.max(sheet.colCount, position.col + 1),
-  } : item) };
+  if (!sheet) return model;
+  const hit = xlsxCellPosition({ row: position.row + 1, col: position.col + 1 }, sheet);
+  if (!hit) return model;
+  const before = sheet.cells[cellKey(hit.row, hit.col)]?.raw ?? '';
+  if (raw === before) return model;
+  const next = { ...sheet, cells: { ...sheet.cells } };
+  editSheetCell(next, hit.row, hit.col, raw, before);
+  return { ...model, sheets: model.sheets.map((item) => item === sheet ? next : item) };
 }
 
 /** Never rebuild an original archive for a live preview: a failed patch must be visible. */
 export async function patchXlsxLiveLayout(model: WorkbookModel): Promise<Uint8Array> {
-  const plan = planXlsxModelInPlacePatch(model);
-  if (!model.originalBytes || !plan.canPatchInPlace) throw new Error(plan.reason ?? '원본 XLSX가 없습니다.');
-  const baseline: WorkbookModel = { ...model, sheets: model.sheets.map((sheet, index) => ({
-    ...sheet, cells: Object.fromEntries(Object.entries(model.originalBaseline![index].cells)
-      .map(([key, cell]) => [key, { raw: cell.raw }])),
-  })) };
-  const result = await patchXlsxCellsInPlace(model.originalBytes, plan.edits, baseline, model,
-    (sheet, row, col) => evaluateCellValue(sheet, row, col, new Set(), model));
+  const result = await patchWorkbookModel(model);
   if (!result.ok) throw new Error(result.reason);
   // The shared patcher recalculates modified sheets. Refresh caches on untouched dependent
   // sheets too: the canvas renderer does not run Excel's fullCalcOnLoad calculation pass.
-  const touched = new Set(plan.edits.map((edit) => edit.sheetIndex));
-  const dependent = model.sheets.flatMap((sheet, index) => touched.has(index) ? [] :
+  if (!result.updatedSheets.length) return result.bytes;
+  const baseline = originalWorkbook(model);
+  const touched = new Set(result.updatedSheets);
+  const dependent = model.sheets.flatMap((sheet, index) => touched.has(sheet.name) ? [] :
     Object.entries(sheet.cells).flatMap(([key, cell]) => {
       if (!cell.raw.startsWith('=')) return [];
       const [row, col] = key.split(':').map(Number);
@@ -99,6 +96,7 @@ interface Props {
 }
 
 export function XlsxWysiwygOverlay({ model, onChange, onSelectSheet, onSwitchToEdit }: Props) {
+  const fonts = useDocumentFonts();
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -136,15 +134,17 @@ export function XlsxWysiwygOverlay({ model, onChange, onSelectSheet, onSwitchToE
 
   useEffect(() => {
     alive.current = true;
+    setViewer(undefined);
+    setReady(false);
     let disposed = false;
     let instance: XlsxViewer | undefined;
     const mount = document.createElement('div');
     mount.className = 'absolute inset-0';
     hostRef.current?.appendChild(mount);
-    void import('@silurus/ooxml/xlsx').then(({ XlsxViewer }) => {
+    void import('@silurus/ooxml/xlsx').then(({ XlsxViewer, fontResolver }) => {
       if (disposed) return;
       instance = new XlsxViewer(mount, {
-        fonts: [], workerTimeoutMs: 15000, enableHyperlinks: false, hiddenSheetMode: 'skip',
+        ...officeOptions(fontResolver), enableHyperlinks: false, hiddenSheetMode: 'skip',
         onViewportChange: () => measureRef.current(),
         onScaleChange: () => requestAnimationFrame(() => measureRef.current()),
         onSheetChange: (index) => {
@@ -161,7 +161,7 @@ export function XlsxWysiwygOverlay({ model, onChange, onSelectSheet, onSwitchToE
       setViewer(instance);
     }).catch((err: unknown) => { if (!disposed) setError(String(err)); });
     return () => { alive.current = false; disposed = true; instance?.destroy(); mount.remove(); };
-  }, []);
+  }, [fonts]);
 
   useEffect(() => {
     if (!viewer) return;
@@ -197,7 +197,7 @@ export function XlsxWysiwygOverlay({ model, onChange, onSelectSheet, onSwitchToE
       });
     }, 60);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [viewer, model.sheets, model.originalBytes, model.originalBaseline]);
+  }, [viewer, model.sheets, model.originalBytes, model.originalBaseline, fonts]);
 
   useEffect(() => {
     if (!viewer || !ready || loading.current || !sheet) return;

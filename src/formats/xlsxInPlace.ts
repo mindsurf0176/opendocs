@@ -1,4 +1,6 @@
+import { parsePackageXml, serializeXmlDoc, writePackagePart } from './packageXml';
 import JSZip from 'jszip';
+import { patchTextNodes } from './nativeText';
 import type {
   SheetBaselineSnapshot,
   SheetCellStyle,
@@ -44,19 +46,8 @@ const EXCEL_ERRORS = new Set([
   '#VALUE!',
 ]);
 
-function serializeXmlDoc(doc: Document): string {
-  if (typeof XMLSerializer !== 'undefined') {
-    const raw = new XMLSerializer().serializeToString(doc);
-    return raw.startsWith('<?xml')
-      ? raw
-      : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${raw}`;
-  }
-  const el = doc.documentElement;
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${el.outerHTML}`;
-}
-
 function parseXmlDoc(xml: string): Document | null {
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const doc = parsePackageXml(xml);
   if (doc.getElementsByTagName('parsererror').length > 0) return null;
   return doc;
 }
@@ -210,6 +201,7 @@ export function createWorkbookBaseline(sheets: SheetData[]): SheetBaselineSnapsh
     }
     return {
       name: sheet.name,
+      freezeTopRow: sheet.freezeTopRow,
       cells,
       colWidthsKey: canonicalColWidthsKey(sheet.colWidths),
       mergesKey: canonicalMergesKey(sheet.merges),
@@ -253,6 +245,9 @@ export function planXlsxModelInPlacePatch(model: WorkbookModel): XlsxModelPatchP
       };
     }
 
+    if (Boolean(sheet.freezeTopRow) !== Boolean(baseSheet.freezeTopRow)) {
+      return { canPatchInPlace: false, edits: [], reason: `행 고정 변경(${sheet.name})은 원본 XML 국소 패치를 지원하지 않습니다.` };
+    }
     if (canonicalMergesKey(sheet.merges) !== baseSheet.mergesKey) {
       return {
         canPatchInPlace: false,
@@ -289,9 +284,12 @@ export function planXlsxModelInPlacePatch(model: WorkbookModel): XlsxModelPatchP
 
       if (prevRaw !== nextRaw) {
         const [r, c] = k.split(':').map(Number);
-        if (!Number.isNaN(r) && !Number.isNaN(c)) {
-          edits.push({ sheetIndex: sIdx, row: r, col: c, value: nextRaw });
+        if (!Number.isInteger(r) || !Number.isInteger(c) || r < 0 || c < 0 || r >= 1048576 || c >= 16384 ||
+          sheet.merges?.some((m) => r >= m.sRow && r <= m.eRow && c >= m.sCol && c <= m.eCol &&
+            (r !== m.sRow || c !== m.sCol))) {
+          return { canPatchInPlace: false, edits: [], reason: `${sheet.name}에서 직접 편집할 수 없는 셀 주소입니다.` };
         }
+        edits.push({ sheetIndex: sIdx, row: r, col: c, value: nextRaw });
       }
     }
   }
@@ -500,7 +498,7 @@ interface WorksheetDescriptor {
   targetPath: string;
 }
 
-async function resolveWorksheetList(
+export async function resolveWorksheetList(
   zip: JSZip,
   wbDoc: Document,
 ): Promise<WorksheetDescriptor[] | null> {
@@ -535,6 +533,68 @@ async function resolveWorksheetList(
   }
 
   return sheets;
+}
+
+export interface CellFitTarget {
+  sheet: string;
+  ref: string;
+  style: number;
+}
+
+/** Assign a private copy of an existing XF. Mutating a shared XF would also
+ * shrink unrelated values, including cells on other worksheets. */
+export async function fitXlsxCells(bytes: Uint8Array, cells: CellFitTarget[]) {
+  const zip = await JSZip.loadAsync(bytes);
+  const wb = resolveZipFile(zip, 'xl/workbook.xml');
+  const styles = resolveZipFile(zip, 'xl/styles.xml');
+  if (!wb || !styles) return null;
+  const doc = parseXmlDoc(await wb.file.async('string'));
+  const styleDoc = parseXmlDoc(await styles.file.async('string'));
+  if (!doc || !styleDoc) return null;
+  const sheets = await resolveWorksheetList(zip, doc);
+  const parent = getLocalElements(styleDoc, 'cellXfs')[0];
+  if (!sheets || !parent) return null;
+  const xfs = getDirectChildren(parent, 'xf');
+  const copies = new Map<number, number>();
+  for (const name of new Set(cells.map(c => c.sheet))) {
+    const part = sheets.find(s => s.name === name);
+    const entry = part && zip.file(part.targetPath);
+    if (!entry) return null;
+    const sheet = parseXmlDoc(await entry.async('string'));
+    if (!sheet) return null;
+    const byRef = new Map(getLocalElements(sheet, 'c').map(el => [el.getAttribute('r'), el]));
+    const cols = getLocalElements(sheet, 'col').filter(c => c.hasAttribute('style'));
+    for (const { ref, style } of cells.filter(c => c.sheet === name)) {
+      const cell = byRef.get(ref);
+      const pos = parseA1(ref);
+      if (!cell || !pos || Number(cell.getAttribute('s')) !== style || !xfs[style]) return null;
+      if (!cell.hasAttribute('s') && (cell.parentElement?.hasAttribute('s') ||
+          cols.some(c => Number(c.getAttribute('min')) <= pos.col + 1 && Number(c.getAttribute('max')) > pos.col))) return null;
+      let index = copies.get(style);
+      if (index === undefined) {
+        const xf = xfs[style].cloneNode(true) as Element;
+        const ns = xf.namespaceURI;
+        let alignment = getDirectChildren(xf, 'alignment')[0];
+        if (!alignment) {
+          alignment = styleDoc.createElementNS(ns, xf.prefix ? xf.prefix + ':alignment' : 'alignment');
+          xf.insertBefore(alignment, xf.firstChild);
+        }
+        alignment.setAttribute('shrinkToFit', '1');
+        xf.setAttribute('applyAlignment', '1');
+        index = xfs.length + copies.size;
+        parent.appendChild(xf);
+        copies.set(style, index);
+      }
+      cell.setAttribute('s', String(index));
+    }
+    writePackagePart(zip, entry.name, serializeXmlDoc(sheet));
+  }
+  parent.setAttribute('count', String(xfs.length + copies.size));
+  writePackagePart(zip, styles.path, serializeXmlDoc(styleDoc));
+  return {
+    bytes: await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }),
+    styles: cells.map(c => ({ ...c, style: copies.get(c.style)! })),
+  };
 }
 
 export interface XlsxPrintHeaderFooter {
@@ -683,15 +743,17 @@ export async function patchXlsxCellsInPlace(
   let sstPlainIndex: Map<string, number> | null = null;
   let sstTotalEntries = 0;
   let sstDirty = false;
+  let originalStrings: Element[] = [];
 
-  const getOrAppendSharedString = async (text: string): Promise<number | null> => {
-    if (!sstEntry) return null;
+  const loadSharedStrings = async () => {
+    if (!sstEntry) return;
     if (!sstDoc) {
       sstDoc = parseXmlDoc(await sstEntry.file.async('string'));
-      if (!sstDoc) return null;
+      if (!sstDoc) return;
       sstNs = sstDoc.documentElement.namespaceURI || 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
       sstPlainIndex = new Map<string, number>();
       const sis = getDirectChildren(sstDoc.documentElement, 'si');
+      originalStrings = sis;
       sstTotalEntries = sis.length;
       sis.forEach((si, idx) => {
         if (si.children.length === 1 && si.children[0].localName === 't') {
@@ -702,8 +764,13 @@ export async function patchXlsxCellsInPlace(
         }
       });
     }
+    return sstDoc;
+  };
 
-    const existing = sstPlainIndex!.get(text);
+  const getOrAppendSharedString = async (text: string): Promise<number | null> => {
+    const sstDoc = await loadSharedStrings();
+    if (!sstDoc || !sstPlainIndex) return null;
+    const existing = sstPlainIndex.get(text);
     if (existing !== undefined) return existing;
 
     const siEl = sstDoc.createElementNS(sstNs, 'si');
@@ -714,9 +781,10 @@ export async function patchXlsxCellsInPlace(
     tEl.textContent = text;
     siEl.appendChild(tEl);
     sstDoc.documentElement.appendChild(siEl);
+    originalStrings.push(siEl);
 
     const newIdx = sstTotalEntries++;
-    sstPlainIndex!.set(text, newIdx);
+    sstPlainIndex.set(text, newIdx);
     sstDoc.documentElement.setAttribute('uniqueCount', String(sstTotalEntries));
     const prevCount = Number(sstDoc.documentElement.getAttribute('count'));
     if (!Number.isNaN(prevCount) && sstDoc.documentElement.hasAttribute('count')) {
@@ -826,6 +894,9 @@ export async function patchXlsxCellsInPlace(
 
     for (const edit of sheetEdits) {
       const { row, col, value } = edit;
+      if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || col < 0 || row >= 1048576 || col >= 16384) {
+        return { ok: false, reason: '워크시트의 셀 범위를 벗어났습니다.' };
+      }
       const rowNum = row + 1;
       const ref = `${colToLetter(col)}${rowNum}`;
 
@@ -919,6 +990,24 @@ export async function patchXlsxCellsInPlace(
 
       const prevType = cellEl.getAttribute('t');
       const styleIdx = cellEl.hasAttribute('s') ? Number(cellEl.getAttribute('s')) : -1;
+      // A shared string can have many consumers. Give only this cell a styled copy.
+      let richCopy: Element | undefined;
+      if (!willHaveFormula && (prevType === 's' || prevType === 'inlineStr')) {
+        let original = getDirectChildren(cellEl, 'is')[0];
+        if (prevType === 's') {
+          await loadSharedStrings();
+          original = originalStrings[Number(getDirectChildren(cellEl, 'v')[0]?.textContent)];
+          if (!original) return { ok: false, reason: `공유 문자열을 찾을 수 없습니다. ${wsDesc.name}!${ref}` };
+        }
+        if (original && getDirectChildren(original, 'r').length) {
+          richCopy = wsDoc.createElementNS(wsNs, 'is');
+          for (const child of Array.from(original.children)) richCopy.appendChild(wsDoc.importNode(child, true));
+          const nodes = getDirectChildren(richCopy, 'r').flatMap((run) => getDirectChildren(run, 't'));
+          if (getDirectChildren(richCopy, 'rPh').length || !patchTextNodes(nodes, stripIllegalXmlChars(value))) {
+            return { ok: false, reason: `셀 내부 서식을 보존할 수 없습니다. ${wsDesc.name}!${ref}` };
+          }
+        }
+      }
 
       // Clear previous value/formula/inlineStr children while preserving s="..." and other attributes
       for (const child of Array.from(cellEl.children)) {
@@ -927,7 +1016,10 @@ export async function patchXlsxCellsInPlace(
         }
       }
 
-      if (value === '') {
+      if (richCopy) {
+        cellEl.setAttribute('t', 'inlineStr');
+        cellEl.appendChild(richCopy);
+      } else if (value === '') {
         cellEl.removeAttribute('t');
       } else if (willHaveFormula) {
         const fEl = wsDoc.createElementNS(wsNs, 'f');
@@ -1046,13 +1138,13 @@ export async function patchXlsxCellsInPlace(
       }
     }
 
-    zip.file(wsDesc.targetPath, serializeXmlDoc(wsDoc));
+    writePackagePart(zip, wsDesc.targetPath, serializeXmlDoc(wsDoc));
     updatedSheets.push(wsDesc.name);
   }
 
   // Write updated sharedStrings.xml only if we appended new strings
   if (sstDirty && sstEntry && sstDoc) {
-    zip.file(sstEntry.path, serializeXmlDoc(sstDoc));
+    writePackagePart(zip, sstEntry.path, serializeXmlDoc(sstDoc));
   }
 
   // If workbook contains formulas (including cross-sheet formulas on untouched sheets when calcChain.xml is absent),
@@ -1098,7 +1190,7 @@ export async function patchXlsxCellsInPlace(
       else wbDoc.documentElement.appendChild(calcPrEl);
     }
     calcPrEl.setAttribute('fullCalcOnLoad', '1');
-    zip.file(wbEntry.path, serializeXmlDoc(wbDoc));
+    writePackagePart(zip, wbEntry.path, serializeXmlDoc(wbDoc));
 
     if (formulasChanged && calcChainEntry) {
       zip.remove(calcChainEntry.path);
@@ -1117,7 +1209,7 @@ export async function patchXlsxCellsInPlace(
             }
           }
           if (relChanged) {
-            zip.file(relsEntry.path, serializeXmlDoc(relsDoc));
+            writePackagePart(zip, relsEntry.path, serializeXmlDoc(relsDoc));
           }
         }
       }
@@ -1135,7 +1227,7 @@ export async function patchXlsxCellsInPlace(
             }
           }
           if (ctChanged) {
-            zip.file(ctEntry.path, serializeXmlDoc(ctDoc));
+            writePackagePart(zip, ctEntry.path, serializeXmlDoc(ctDoc));
           }
         }
       }

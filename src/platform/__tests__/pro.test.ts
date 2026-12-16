@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   detectAppPlatform,
   fetchMobileProProduct,
@@ -8,6 +8,7 @@ import {
   resolveEntitlementState,
   restoreMobilePro,
   setMobileProUnlockedLocal,
+  syncMobileProEntitlement,
 } from '../pro';
 import {
   createTauriMobileBillingAdapter,
@@ -124,6 +125,28 @@ describe('Open Core mobile Pro entitlement state machine', () => {
     const synced = await purchaseMobilePro({ editionFlag: 'mobile-store', platform: 'ios' });
     expect(synced.state.isUnlocked).toBe(false);
     expect(synced.state.adsEnabled).toBe(false);
+  });
+
+  it('keeps a confirmed purchase when the bridge has no answer but accepts a confirmed negative', async () => {
+    const options = { editionFlag: 'mobile-store', platform: 'android' as const };
+    const cache = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => cache.get(k) ?? null,
+      setItem: (k: string, v: string) => cache.set(k, v),
+      removeItem: (k: string) => cache.delete(k),
+    });
+    setMobileProUnlockedLocal(true);
+    registerMobileBillingAdapter(createTauriMobileBillingAdapter());
+    let payload = '{}';
+    const reply = (id: string) => window.__OPENDOCS_ANDROID_BILLING_RESOLVE__?.(id, payload);
+    window.OpenDocsAndroidBilling = { getProductInfo: reply, checkEntitlement: reply,
+      purchasePro: reply, restorePurchases: reply };
+    try {
+      expect((await syncMobileProEntitlement(options)).isUnlocked).toBe(true);
+      expect(await restoreMobilePro(options)).toMatchObject({ state: { isUnlocked: true }, failed: true });
+      payload = '{"unlocked":false}';
+      expect((await syncMobileProEntitlement(options)).isUnlocked).toBe(false);
+    } finally { delete window.OpenDocsAndroidBilling; vi.unstubAllGlobals(); }
   });
 
   it('routes Android mobile-store billing calls through OpenDocsAndroidBilling when available', async () => {

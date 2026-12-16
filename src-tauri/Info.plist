@@ -4,5 +4,7 @@
 <dict>
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>원본 앱 출력을 요청하면 Microsoft Office에서 문서의 임시 사본을 열어 PDF 미리보기를 만듭니다.</string>
 </dict>
 </plist>

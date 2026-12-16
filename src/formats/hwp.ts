@@ -203,7 +203,7 @@ function renderSectionRecordsToHtml(records: HwpRecord[]): string[] {
  */
 export function parseLegacyHwp(bytes: Uint8Array): RichDocumentModel {
   const warnings: string[] = [
-    '구형 바이너리 .hwp 파일입니다. 원본 양식으로 열람하며, 텍스트 편집 후 표준 .hwpx 또는 .docx 포맷으로 저장할 수 있습니다.',
+    'HWP 원본에서 편집 위치를 확인할 수 없어 읽기 전용으로 열었습니다.',
   ];
 
   const cfb = CFB.read(bytes, { type: 'array' });

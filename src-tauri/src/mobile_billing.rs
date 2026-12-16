@@ -112,12 +112,18 @@ pub async fn mobile_billing_product(product_id: String) -> Result<BillingProduct
     {
         let v = apple::product(&product_id).await?;
         Ok(BillingProductResponse {
-            available: v.get("available").and_then(|b| b.as_bool()).unwrap_or(false),
+            available: v
+                .get("available")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false),
             display_price: v
                 .get("displayPrice")
                 .and_then(|s| s.as_str())
                 .map(ToOwned::to_owned),
-            title: v.get("title").and_then(|s| s.as_str()).map(ToOwned::to_owned),
+            title: v
+                .get("title")
+                .and_then(|s| s.as_str())
+                .map(ToOwned::to_owned),
             message: v
                 .get("message")
                 .and_then(|s| s.as_str())
@@ -145,7 +151,10 @@ pub async fn mobile_billing_check(product_id: String) -> Result<BillingCheckResp
     {
         let v = apple::check(&product_id).await?;
         Ok(BillingCheckResponse {
-            unlocked: v.get("unlocked").and_then(|b| b.as_bool()).unwrap_or(false),
+            unlocked: v
+                .get("unlocked")
+                .and_then(|b| b.as_bool())
+                .ok_or("구매 상태 확인 실패")?,
         })
     }
     #[cfg(not(any(target_os = "ios", target_os = "macos")))]
@@ -189,7 +198,10 @@ pub async fn mobile_billing_restore(product_id: String) -> Result<BillingActionR
     {
         let v = apple::restore(&product_id).await?;
         Ok(BillingActionResponse {
-            unlocked: v.get("unlocked").and_then(|b| b.as_bool()).unwrap_or(false),
+            unlocked: v
+                .get("unlocked")
+                .and_then(|b| b.as_bool())
+                .ok_or("구매 내역 확인 실패")?,
             cancelled: None,
             message: v
                 .get("message")

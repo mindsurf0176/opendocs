@@ -15,7 +15,7 @@ declare module '@rhwp/core/rhwp_bg.wasm?url' {
 
 declare module 'jsdom' {
   export class JSDOM {
-    constructor(html?: string);
+    constructor(html?: string, options?: { pretendToBeVisual?: boolean });
     window: {
       DOMParser: typeof DOMParser;
       XMLSerializer: typeof XMLSerializer;

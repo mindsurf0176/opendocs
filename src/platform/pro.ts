@@ -165,7 +165,7 @@ export async function purchaseMobilePro(options?: {
 export async function restoreMobilePro(options?: {
   editionFlag?: string;
   platform?: AppPlatform;
-}): Promise<{ state: ProEntitlementState; message?: string }> {
+}): Promise<{ state: ProEntitlementState; message?: string; failed?: boolean }> {
   const current = resolveEntitlementState(options);
   if (current.edition === 'open-source') {
     return { state: current };
@@ -173,10 +173,16 @@ export async function restoreMobilePro(options?: {
   if (!billingAdapter) {
     return {
       state: current,
+      failed: true,
       message: '복원할 스토어 결제 어댑터(StoreKit 2 / Google Play Billing)가 연결되지 않았습니다.',
     };
   }
-  const result = await billingAdapter.restorePurchases();
+  let result;
+  try {
+    result = await billingAdapter.restorePurchases();
+  } catch {
+    return { state: current, failed: true, message: '구매 내역을 확인하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.' };
+  }
   setMobileProUnlockedLocal(result.unlocked);
   return {
     state: resolveEntitlementState({ ...options, localUnlocked: result.unlocked }),

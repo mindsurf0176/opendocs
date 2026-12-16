@@ -218,7 +218,7 @@ describe('OpenDocs Format Engines', () => {
     expect(parsed.footerText).toBe('OpenDocs HWPX 바닥글');
   });
 
-  it('reads legacy binary HWP 5.x paragraphs + merged tables and saves to standard HWPX', async () => {
+  it('preserves unedited binary HWP bytes and supports explicit export of legacy paragraphs + merged tables', async () => {
     const hwpBytes = buildSyntheticHwp5(['구형 한글 테스트 문단', '두 번째 줄 내용'], true);
     expect(await detectDocumentFormat('legacy.hwp', hwpBytes)).toBe('hwp');
 
@@ -233,8 +233,11 @@ describe('OpenDocs Format Engines', () => {
 
     const doc = await openDocumentFromBytes('legacy.hwp', hwpBytes);
     const saved = await serializeDocumentToBytes(doc);
-    expect(saved.actualFormat).toBe('hwpx');
-    const reopened = await parseHwpx(saved.bytes);
+    expect(saved.actualFormat).toBe('hwp');
+    expect(saved.bytes).toEqual(hwpBytes);
+    const converted = await serializeDocumentToBytes(doc,'hwpx');
+    expect(converted.actualFormat).toBe('hwpx');
+    const reopened = await parseHwpx(converted.bytes);
     expect(reopened.html).toContain('구형 한글 테스트 문단');
     expect(reopened.html).toContain('병합 제목');
   });

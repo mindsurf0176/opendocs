@@ -1,4 +1,67 @@
 import { expect, test } from '@playwright/test';
+import { createHash } from 'node:crypto';
+
+test('iPhone distinguishes an exported copy from a confirmed, fingerprinted original', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' });
+  try {
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      const state = { result: 'cancel', writes: [] as unknown[], copies: [] as string[] };
+      Object.assign(window, { __iosSave: state, __TAURI_INTERNALS__: {
+        transformCallback: () => 1,
+        invoke: async (cmd: string, payload: unknown, options?: { headers: Record<string, string> }) => {
+          if (cmd === 'plugin:dialog|open') return ['file:///private/mobile/Inbox/%EA%B8%B0%EB%A1%9D.txt'];
+          if (cmd === 'read_local_file') return new TextEncoder().encode('처음').buffer;
+          if (cmd === 'export_ios_file') {
+            state.copies.push((payload as { name: string }).name);
+            return state.copies.at(-1);
+          }
+          if (cmd === 'update_ios_original') {
+            state.writes.push([new TextDecoder().decode(payload as Uint8Array), options?.headers]);
+            if (state.result === 'conflict') throw '원본 내용이 달라졌습니다.';
+            return state.result === 'saved';
+          }
+          if (cmd === 'take_pending_open_files') return [];
+          return 1;
+        },
+      } });
+    });
+    await page.goto('/');
+    await page.getByTestId('mobile-document-home').getByRole('button', { name: '파일 열기' }).click();
+    await expect(page.locator('.cm-content')).toContainText('처음');
+    const replace = async (find: string, value: string) => {
+      await page.evaluate(([find, replace]) => Reflect.get(window, '__OPENDOCS_AGENT__')
+        .applyOps([{ op: 'replace_text', find, replace }]), [find, value]);
+      await expect(page.getByTitle('저장되지 않은 변경사항').first()).toBeAttached();
+    };
+    await replace('처음', '편집');
+    const save = page.getByTitle('저장 (Cmd/Ctrl+S)', { exact: true });
+    const dialog = page.getByRole('dialog', { name: '어디에 저장할까요?' });
+    await save.click();
+    await dialog.getByRole('button', { name: '사본 저장' }).click();
+    await expect.poll(() => page.evaluate(() => Reflect.get(window, '__iosSave').copies)).toEqual(['기록-edited.txt']);
+    await expect(page.getByTitle('저장되지 않은 변경사항').first()).toBeAttached();
+    for (const result of ['cancel', 'conflict', 'saved']) {
+      await page.evaluate(r => { Reflect.get(window, '__iosSave').result = r; }, result);
+      await save.click();
+      await dialog.getByRole('button', { name: '원본 선택 후 저장' }).click();
+      await expect(save).toBeEnabled();
+      if (result === 'conflict') await expect(page.getByText('원본 내용이 달라졌습니다.')).toBeVisible();
+      if (result !== 'saved') await expect(page.getByTitle('저장되지 않은 변경사항').first()).toBeAttached();
+    }
+    await expect(page.getByTitle('저장되지 않은 변경사항')).toHaveCount(0);
+    await replace('편집', '최종');
+    await save.click();
+    await dialog.getByRole('button', { name: '원본 선택 후 저장' }).click();
+    await expect(page.getByTitle('저장되지 않은 변경사항')).toHaveCount(0);
+    const headers = (s: string) => ({ 'x-opendocs-name': encodeURIComponent('기록.txt'),
+      'x-opendocs-sha256': createHash('sha256').update(s).digest('hex') });
+    const first = ['편집', headers('처음')];
+    expect(await page.evaluate(() => Reflect.get(window, '__iosSave').writes))
+      .toEqual([first, first, first, ['최종', headers('편집')]]);
+  } finally { await context.close(); }
+});
 
 test('mobile home keeps one file entry and cancellation leaves it usable', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 660 });

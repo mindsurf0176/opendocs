@@ -35,7 +35,7 @@ import {
   StickyNote,
 } from 'lucide-react';
 import type { PresentationModel, SlideData, SlideElement } from '../types/document';
-import { patchPptxInPlace } from '../formats/inPlaceXml';
+import { planPresentationEdits } from '../formats/pptx';
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
 import { PptxWysiwygOverlay } from '../components/PptxWysiwygOverlay';
@@ -74,7 +74,12 @@ export function PresentationEditor({
   const layoutActive = layoutDocId === docId && Boolean(model.originalBytes);
   const history = useUndoHistory(
     model,
-    (next) => onChange(next),
+    (next) => {
+      const updated = { ...next, layoutLocked: model.layoutLocked, originalBytes: model.originalBytes, originalSlides: model.originalSlides,
+        slideTextEdits: next.originalBytes === model.originalBytes ? next.slideTextEdits : undefined,
+        originalAspectRatio: model.originalAspectRatio, preservedFeatures: model.preservedFeatures };
+      if (!model.layoutLocked || planPresentationEdits(updated)) onChange(updated);
+    },
     docId,
     true,
   );
@@ -84,7 +89,6 @@ export function PresentationEditor({
   const [editingShapeId, setEditingShapeId] = useState<string | null>(null);
   const [presenting, setPresenting] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
-  const notesRevRef = useRef(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [snapGuides, setSnapGuides] = useState<{ v?: number; h?: number } | null>(null);
@@ -111,7 +115,7 @@ export function PresentationEditor({
   useEffect(() => {
     setActiveMatchIdx(0);
     if (searchMatches.length > 0) {
-      onChange({ ...model, activeSlideIndex: searchMatches[0] });
+      selectSlide(searchMatches[0]);
     }
   }, [searchQuery, searchMatches.length]);
 
@@ -146,21 +150,15 @@ export function PresentationEditor({
       if (e.key === 'Escape') setPresenting(false);
       else if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') {
         e.preventDefault();
-        onChange({
-          ...model,
-          activeSlideIndex: Math.min(model.slides.length - 1, slideIdx + 1),
-        });
+        selectSlide(Math.min(model.slides.length - 1, slideIdx + 1));
       } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
         e.preventDefault();
-        onChange({
-          ...model,
-          activeSlideIndex: Math.max(0, slideIdx - 1),
-        });
+        selectSlide(Math.max(0, slideIdx - 1));
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [presenting, slideIdx, model, onChange]);
+  }, [presenting, slideIdx, model, onChange, onSelectSlide]);
 
   if (!slide) return null;
 
@@ -169,7 +167,7 @@ export function PresentationEditor({
   const updateSlide = (updater: (s: SlideData) => SlideData, recordHistory = true) => {
     const nextSlides = model.slides.map((s, i) => (i === slideIdx ? updater(s) : s));
     const nextModel = { ...model, slides: nextSlides, inPlaceLayoutPatched: false };
-    if (recordHistory) history.push(nextModel);
+    if (recordHistory || model.layoutLocked) history.push(nextModel);
     else onChange(nextModel);
   };
 
@@ -419,7 +417,7 @@ export function PresentationEditor({
   }, [presenting]);
 
   useEffect(() => {
-    if (layoutActive || presenting || !selectedEl) return;
+    if (layoutActive || presenting || !selectedEl || model.layoutLocked) return;
     const onKey = (e: KeyboardEvent) => {
       const targetEl = e.target as HTMLElement | null;
       const targetTag = targetEl?.tagName;
@@ -474,6 +472,7 @@ export function PresentationEditor({
   ) => {
     e.stopPropagation();
     setSelectedElId(el.id);
+    if (model.layoutLocked) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     dragRef.current = {
       elId: el.id,
@@ -488,6 +487,7 @@ export function PresentationEditor({
   };
 
   const onCanvasPointerMove = (e: React.PointerEvent) => {
+    if (model.layoutLocked) return;
     const drag = dragRef.current;
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!drag || !rect) return;
@@ -701,15 +701,6 @@ export function PresentationEditor({
       inPlaceLayoutPatched: false,
     };
     history.push(nextModel);
-    const rev = ++notesRevRef.current;
-    if (model.originalBytes) {
-      void patchPptxInPlace(model.originalBytes, [
-        { op: 'set_slide_notes', slide: slideIdx + 1, notes },
-      ]).then((res) => {
-        if (!res || notesRevRef.current !== rev) return;
-        onChange({ ...nextModel, originalBytes: res.bytes, inPlaceLayoutPatched: true });
-      });
-    }
   };
 
   if (layoutActive && model.originalBytes) {
@@ -755,7 +746,7 @@ export function PresentationEditor({
 
           <div className="toolbar-divider" />
           <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium shrink-0">
-            원본 서식 유지
+            {planPresentationEdits(model) ? '원본 양식 편집' : '변환 사본 필요'}
           </span>
 
           <div className="flex-1" />
@@ -807,7 +798,7 @@ export function PresentationEditor({
           key={docId}
           model={model}
           dirty={Boolean(dirty)}
-          onChange={(next) => (next.inPlaceLayoutPatched ? onChange(next) : history.push(next))}
+          onChange={history.push}
           onSelectSlide={selectSlide}
           onSwitchToEdit={switchToEdit}
         />
@@ -886,6 +877,12 @@ export function PresentationEditor({
 
         <div className="toolbar-divider" />
 
+        {model.layoutLocked && (
+          <span role="status" className="text-xs text-[var(--text-secondary)]">
+            도형이나 표, 슬라이드 배치를 바꾸려면 원본 고정을 해제하세요.
+          </span>
+        )}
+        <fieldset disabled={model.layoutLocked} className="contents disabled:hidden">
         <button type="button" onClick={addSlide} className="toolbar-btn">
           <Plus className="w-3.5 h-3.5" />
           <span>슬라이드</span>
@@ -1223,6 +1220,7 @@ export function PresentationEditor({
           </div>
         )}
 
+        </fieldset>
         <div className="flex-1" />
 
         <button
@@ -1246,16 +1244,17 @@ export function PresentationEditor({
       </div>
 
       {/* Format-loss warning banner for model-rebuild saves on formatted PPTX */}
-      {dirty && protectOriginal && !model.inPlaceLayoutPatched && (model.preservedFeatures?.length ?? 0) > 0 && (
+      {dirty && (model.originalBytes || protectOriginal) && !planPresentationEdits(model) && (
         <div
           role="alert"
           className="flex items-start gap-2 px-4 py-2 text-xs bg-amber-50 dark:bg-amber-950/40 border-b border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 shrink-0"
         >
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
           <span>
-            화면 편집 저장은 슬라이드를 재구성하므로 원본 PPTX의{' '}
-            <strong>{model.preservedFeatures!.join(', ')}</strong> 서식이 달라질 수 있습니다.
-            저장 시 원본 보호를 위해 <strong>다른 이름으로 저장</strong>으로 진행됩니다.
+            {(model.preservedFeatures?.length ?? 0) > 0 && <>
+              <strong>{model.preservedFeatures?.join(', ')}</strong> 서식이 달라질 수 있습니다.{' '}
+            </>}
+            이 변경은 변환 사본으로 저장해 주세요.
           </span>
         </div>
       )}
@@ -1281,7 +1280,7 @@ export function PresentationEditor({
               >
                 <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)] mb-1 px-0.5 tabular-nums">
                   <span className="font-semibold">{idx + 1}</span>
-                  {active && (
+                  {active && !model.layoutLocked && (
                     <span className="hidden md:inline-flex items-center gap-0.5">
                       <button
                         type="button"
@@ -1392,7 +1391,7 @@ export function PresentationEditor({
                       width: `${el.w}%`,
                       height: `${el.h}%`,
                     }}
-                    className={`group cursor-move ${
+                    className={`group ${model.layoutLocked ? 'cursor-default' : 'cursor-move'} ${
                       isSelected ? 'ring-2 ring-[var(--accent)] z-10' : 'hover:ring-1 hover:ring-blue-400/60'
                     }`}
                   >
@@ -1512,7 +1511,7 @@ export function PresentationEditor({
                       </div>
                     )}
 
-                    {isSelected && (
+                    {isSelected && !model.layoutLocked && (
                       <div
                         onPointerDown={(e) => startPointerDrag(e, el, 'resize')}
                         className="absolute -right-1.5 -bottom-1.5 w-3.5 h-3.5 rounded-full bg-[var(--accent)] border-2 border-white cursor-nwse-resize"

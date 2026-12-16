@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { Printer, X, Loader2 } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { FileOutput, Printer, X, Loader2, Columns2 } from 'lucide-react';
+import { LayoutComparison } from './LayoutComparison';
+import { OriginalAppOutput } from './OriginalAppOutput';
+import { originalApps, supportsOriginalApp, type ApplicationOutput } from '../platform/originalRender';
 import type { OpenDocument } from '../types/document';
 import {
-  buildMacHtmlPrintPreview,
+  buildPdfPrintPreview,
   buildPrintPreview,
   canPrintOriginal,
   getDefaultPrintSettings,
@@ -17,11 +20,28 @@ import { isTauriRuntime, saveBytesToDisk } from '../platform/fileSystem';
 
 interface PrintModalProps {
   open: boolean;
+  initialApplication?: boolean;
+  initialCompare?: boolean;
+  paired?: boolean;
+  pinned?: ApplicationOutput;
+  beforeOutput?: ApplicationOutput;
+  stale?: boolean;
+  onPin?: (output: ApplicationOutput) => void;
   doc: OpenDocument;
   onClose: () => void;
 }
 
-export function PrintModal({ open, doc, onClose }: PrintModalProps) {
+export function PrintModal({
+  open, doc, onClose, initialCompare = false, initialApplication = false,
+  paired = false, pinned, beforeOutput, onPin, stale,
+}: PrintModalProps) {
+  const [comparing, setComparing] = useState(initialCompare || paired);
+  const [compareOutputs, setCompareOutputs] = useState(paired);
+  const [application, setApplication] = useState(!initialCompare && (initialApplication || !!pinned || !!stale));
+  // Follow a refreshed pin until the user selects another output in this dialog.
+  const [result, setResult] = useState<{ doc: OpenDocument; output?: ApplicationOutput }>();
+  const appMode = application && supportsOriginalApp(doc);
+  const output = appMode ? (result?.doc === doc ? result.output : pinned) : undefined;
   const [settings, setSettings] = useState<PrintSettings>(() => getDefaultPrintSettings(doc));
   const [previewHtml, setPreviewHtml] = useState('');
   const [loading, setLoading] = useState(true);
@@ -39,8 +59,8 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const nativePagination = useRef<{ html: string; bytes: Uint8Array } | undefined>(undefined);
   const hasOriginalOffice = canPrintOriginal(doc);
-  const useOriginalOffice = hasOriginalOffice && settings.officeSource === 'original';
-  const showOriginalOffice = useOriginalOffice && !originalFallback;
+  const useOriginalOffice = hasOriginalOffice && (settings.officeSource === 'original' || settings.officeSource === 'layout');
+  const showOriginalOffice = appMode || (useOriginalOffice && !originalFallback);
 
   useEffect(() => {
     if (!open) return;
@@ -54,13 +74,16 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (comparing && !initialCompare && !paired) setComparing(false);
+        else onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, comparing, initialCompare, paired]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     setLoading(true);
@@ -72,7 +95,13 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
     setPreview(undefined);
     setRangeError('');
     setExportMessage('');
+    if ((comparing && (!compareOutputs || (output && beforeOutput))) || (appMode && !output)) {
+      setPageCount(undefined);
+      setLoading(false);
+      return;
+    }
     const prepare = async () => {
+      if (output) return buildPdfPrintPreview(doc.name, output.pdf, settings.pageRange, controller.signal);
       const built = await buildPrintPreview(doc, settings, controller.signal);
       controller.signal.throwIfAborted();
       if (built.pageCount !== undefined) return built;
@@ -84,7 +113,7 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
         : await paginateMacPrintHtml(built.html, settings, controller.signal);
       controller.signal.throwIfAborted();
       nativePagination.current = { html: built.html, bytes };
-      const paginated = await buildMacHtmlPrintPreview(doc.name, bytes, settings.pageRange, controller.signal);
+      const paginated = await buildPdfPrintPreview(doc.name, bytes, settings.pageRange, controller.signal);
       return { ...paginated, originalOfficeFallback: built.originalOfficeFallback };
     };
     const timer = window.setTimeout(() => {
@@ -111,15 +140,26 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
         });
     }, isMacApp || settings.pageRange ? 180 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [open, doc, settings, isMacApp]);
+  }, [open, doc, settings, isMacApp, appMode, output, comparing, compareOutputs, beforeOutput]);
 
   if (!open) return null;
+  if (comparing && (!compareOutputs || (output && beforeOutput))) return (
+    <LayoutComparison doc={doc} output={output} beforeOutput={compareOutputs ? beforeOutput : undefined}
+      onClose={initialCompare || paired ? onClose : () => setComparing(false)} />
+  );
 
   const officePages = preview?.officePages;
   const pdfBytes = preview?.pdfBytes;
   const canSavePdf = Boolean(pdfBytes || officePages?.length);
   const disabled = loading || !frameReady || !previewHtml || exporting ||
-    (originalFallback && !confirmedFallback) || rangeInput.trim() !== (settings.pageRange ?? '');
+    (appMode && !output) || (originalFallback && !confirmedFallback) || rangeInput.trim() !== (settings.pageRange ?? '');
+
+  const changeOutput = (next?: ApplicationOutput) => {
+    setResult({ doc, output: next });
+    setRangeInput('');
+    setPageCount(undefined);
+    setSettings(current => current.pageRange ? { ...current, pageRange: undefined } : current);
+  };
 
   const applyRange = (input: string) => {
     setRangeInput(input);
@@ -154,8 +194,11 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
     try {
       const bytes = pdfBytes ?? await createOriginalOfficePrintPdf(officePages!);
       const stem = doc.name.replace(/\.[^./]+$/, '');
-      const { nativePath } = await saveBytesToDisk(`${stem}${doc.format === 'pdf' ? '-print' : ''}.pdf`, bytes, {
+      const filename = output?.origin === 'reference' ? stem + '-참고.pdf' : stem + (doc.format === 'pdf' ? '-print' : '') + '.pdf';
+      const { nativePath } = await saveBytesToDisk(filename, bytes, {
         forceSaveAs: true,
+        protectedPath: doc.nativePath,
+        protectedHandle: doc.nativeHandle,
         mimeType: 'application/pdf',
       });
       if (isMacApp && nativePath) {
@@ -190,7 +233,7 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
       role="dialog"
       aria-label="인쇄 미리보기 및 설정"
       data-testid="print-modal"
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-6"
       onClick={onClose}
     >
       <div
@@ -198,9 +241,11 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
         className="w-full max-w-5xl h-[86vh] rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-2xl flex flex-col overflow-hidden"
       >
         <div className="h-12 px-4 border-b border-[var(--border)] flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <Printer className="w-4 h-4 text-[var(--accent)]" />
-            <h2 className="text-sm font-semibold">인쇄 미리보기 및 설정</h2>
+            <h2 className="text-sm font-semibold shrink-0">
+              {output?.origin === 'reference' ? '참고 PDF' : appMode ? '원본 앱 출력' : '인쇄 미리보기 및 설정'}
+            </h2>
             <span className="text-xs text-[var(--text-secondary)] truncate max-w-[260px]">
               · {doc.name}
             </span>
@@ -229,22 +274,41 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
                 인쇄 미리보기를 준비할 수 없습니다.
               </p>
             )}
-            <div className="w-full max-w-[780px] h-full min-h-0 rounded-md border border-[var(--border)] bg-white shadow-md overflow-hidden">
-              {previewHtml && (
-                <iframe
-                  ref={previewIframeRef}
-                  title="인쇄 미리보기"
-                  srcDoc={previewHtml}
-                  onLoad={() => setFrameReady(true)}
-                  className="w-full h-full border-0 bg-white"
-                />
-              )}
-            </div>
+            {appMode && !output ? (
+              <div className="self-center text-center text-sm max-w-xs space-y-2">
+                <FileOutput className="mx-auto w-8 h-8 text-[var(--accent)]" />
+                <h3 className="font-semibold">
+                  {doc.format === 'hwp' || doc.format === 'hwpx' ? originalApps[doc.format].name : '원본 앱'} 출력 미리보기
+                </h3>
+                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {doc.dirty ? '현재 편집본을' : '원본 문서를'} 기준으로 확인합니다.<br />
+                  PDF를 열어도 작업 중인 문서는 바뀌지 않습니다.
+                </p>
+              </div>
+            ) : (
+              <div className="w-full max-w-[780px] h-full min-h-0 rounded-md border border-[var(--border)] bg-white shadow-md overflow-hidden">
+                {previewHtml && (
+                  <iframe
+                    ref={previewIframeRef}
+                    title="인쇄 미리보기"
+                    srcDoc={previewHtml}
+                    onLoad={(event) => {
+                      const frame = event.currentTarget;
+                      const content = frame.contentDocument;
+                      void content?.fonts.ready.then(() => {
+                        if (frame === previewIframeRef.current && frame.contentDocument === content) setFrameReady(true);
+                      });
+                    }}
+                    className="w-full h-full border-0 bg-white"
+                  />
+                )}
+              </div>
+            )}
           </div>
 
           {/* Settings Panel */}
-          <aside className="w-full max-h-[48%] md:max-h-none md:w-[272px] border-t md:border-t-0 md:border-l border-[var(--border)] bg-[var(--surface)] flex flex-col overflow-hidden shrink-0">
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 text-xs">
+          <aside className={`w-full ${appMode ? 'max-h-[54%]' : 'max-h-[48%]'} md:max-h-none md:w-[272px] border-t md:border-t-0 md:border-l border-[var(--border)] bg-[var(--surface)] flex flex-col overflow-hidden shrink-0`}>
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 md:p-4 space-y-3 md:space-y-4 text-xs">
               {hasOriginalOffice && (
                 <div className="space-y-2">
                   <label className="block font-semibold text-[var(--text-secondary)]" htmlFor="office-print-source">
@@ -252,14 +316,45 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
                   </label>
                   <select
                     id="office-print-source"
-                    value={settings.officeSource ?? 'editor'}
-                    onChange={(e) => setSettings((s) => ({ ...s, officeSource: e.target.value === 'original' ? 'original' : 'editor' }))}
+                    value={appMode ? 'application' : settings.officeSource ?? 'editor'}
+                    disabled={exporting}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setApplication(value === 'application');
+                      changeOutput(value === 'application' ? pinned : undefined);
+                      if (value !== 'application') setSettings((s) => ({ ...s, officeSource: value as PrintSettings['officeSource'] }));
+                    }}
                     className="w-full h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
                   >
                     <option value="original">원본 양식</option>
-                    <option value="editor">편집 내용</option>
+                    {supportsOriginalApp(doc) && <option value="application">원본 앱 출력</option>}
+                    {doc.dirty && (supportsOriginalApp(doc) || doc.format === 'pdf') && (
+                      <option value="layout">편집한 원본 양식</option>
+                    )}
+                    <option value="editor">{doc.format === 'pdf' ? '용지에 맞춰 인쇄' : '편집 내용'}</option>
                   </select>
-                  {originalFallback ? (
+                  {appMode ? (
+                    <>
+                      {stale && !output && <p className="font-medium" role="status">편집 후 이전 출력을 제외했습니다. 현재 문서의 출력을 다시 준비하세요.</p>}
+                      <OriginalAppOutput doc={doc} output={output} onOutput={changeOutput} disabled={exporting} />
+                      {output && onPin && !previewFailed && (
+                        <button type="button" data-testid="pin-output" className="toolbar-btn w-full justify-center gap-1"
+                          disabled={disabled} onClick={() => { onPin(output); onClose(); }}>
+                          <Columns2 size={14} />{output.origin === 'reference' ? '참고 PDF 나란히 보기' :
+                            pinned === output ? '고정한 출력 보기' : '이 문서에 전체 출력 고정'}
+                        </button>
+                      )}
+                      {output?.source && beforeOutput?.source && output !== beforeOutput && doc.dirty && (
+                        <button type="button" data-testid="compare-outputs" className="toolbar-btn w-full justify-center gap-1"
+                          disabled={disabled} onClick={() => { setCompareOutputs(true); setComparing(true); }}>
+                          <Columns2 size={14} />출력 전후 비교
+                        </button>
+                      )}
+                      {output && !previewFailed && <p className="text-[var(--text-secondary)]">
+                        {settings.pageRange ? '선택한 쪽으로 새 PDF를 만듭니다.' : '전체 PDF는 받은 파일 그대로 저장합니다.'}
+                      </p>}
+                    </>
+                  ) : originalFallback ? (
                     <>
                       <p role="status" className="text-[var(--text-secondary)]">원본 양식을 준비하지 못해 편집 내용으로 표시합니다.</p>
                       <label className="flex items-center gap-2">
@@ -270,7 +365,8 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
                   ) : showOriginalOffice && (
                     <>
                       <p className="text-[var(--text-secondary)]">
-                        {doc.dirty
+                        {supportsOriginalApp(doc) && 'OpenDocs에서 그린 양식입니다. '}
+                        {settings.officeSource === 'layout' ? '수정한 문서를 원래 용지와 여백으로 인쇄합니다.' : doc.dirty
                           ? '마지막 저장본을 인쇄합니다. 저장하지 않은 편집은 포함되지 않습니다.'
                           : doc.format === 'pptx'
                             ? '원본 슬라이드 크기로 한 장씩 인쇄합니다.'
@@ -285,7 +381,14 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
                   )}
                 </div>
               )}
-              {(pageCount !== undefined || isMacApp || rangeInput) && (
+              {(output || (doc.dirty && (supportsOriginalApp(doc) || doc.format === 'pdf'))) && (
+                <button type="button" data-testid="compare-layout" className="toolbar-btn w-full justify-center gap-1"
+                  disabled={exporting || (Boolean(output) && (loading || previewFailed))}
+                  onClick={() => { setCompareOutputs(false); setComparing(true); }}>
+                  <Columns2 size={14} />{output ? 'OpenDocs와 비교' : '편집 전후 비교'}
+                </button>
+              )}
+              {(!appMode || output) && (pageCount !== undefined || isMacApp || rangeInput) && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="print-page-range" className="font-semibold text-[var(--text-secondary)]">인쇄 범위</label>
@@ -434,7 +537,7 @@ export function PrintModal({ open, doc, onClose }: PrintModalProps) {
               </div>
               </>}
 
-              {doc.payload.kind === 'spreadsheet' && (
+              {!appMode && doc.payload.kind === 'spreadsheet' && (
                 <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
                   <div className="font-semibold text-[var(--text-secondary)]">시트 인쇄 옵션</div>
                   <div className="grid grid-cols-2 gap-1.5">

@@ -99,19 +99,12 @@ export function createTauriMobileBillingAdapter(): MobileBillingAdapter {
 
     async checkEntitlement(): Promise<boolean> {
       const androidCall = callAndroidBilling<{ unlocked?: boolean }>('checkEntitlement', OPENDOCS_PRO_PRODUCT_ID);
-      if (androidCall) {
-        const res = await androidCall;
-        return Boolean(res?.unlocked);
-      }
-      if (!isTauriRuntime()) return false;
-      try {
-        const res = await invokeSafe<{ unlocked?: boolean }>('mobile_billing_check', {
-          productId: OPENDOCS_PRO_PRODUCT_ID,
-        });
-        return Boolean(res?.unlocked);
-      } catch {
-        return false;
-      }
+      if (!androidCall && !isTauriRuntime()) return false;
+      const result = await (androidCall ?? invokeSafe<{ unlocked?: boolean }>('mobile_billing_check', {
+        productId: OPENDOCS_PRO_PRODUCT_ID,
+      }));
+      if (typeof result?.unlocked !== 'boolean') throw Error('스토어에서 구매 상태를 확인하지 못했습니다.');
+      return result.unlocked;
     },
 
     async purchasePro(): Promise<{ unlocked: boolean; cancelled?: boolean; message?: string }> {
@@ -152,28 +145,12 @@ export function createTauriMobileBillingAdapter(): MobileBillingAdapter {
         'restorePurchases',
         OPENDOCS_PRO_PRODUCT_ID,
       );
-      if (androidCall) {
-        const res = await androidCall;
-        return {
-          unlocked: Boolean(res?.unlocked),
-          message: res?.message,
-        };
-      }
-      if (!isTauriRuntime()) {
-        return { unlocked: false, message: UNCONNECTED_PLUGIN_MESSAGE };
-      }
-      try {
-        const res = await invokeSafe<{ unlocked?: boolean; message?: string }>(
-          'mobile_billing_restore',
-          { productId: OPENDOCS_PRO_PRODUCT_ID },
-        );
-        return {
-          unlocked: Boolean(res?.unlocked),
-          message: res?.message,
-        };
-      } catch {
-        return { unlocked: false, message: UNCONNECTED_PLUGIN_MESSAGE };
-      }
+      if (!androidCall && !isTauriRuntime()) return { unlocked: false, message: UNCONNECTED_PLUGIN_MESSAGE };
+      const result = await (androidCall ?? invokeSafe<{ unlocked?: boolean; message?: string }>(
+        'mobile_billing_restore', { productId: OPENDOCS_PRO_PRODUCT_ID },
+      ));
+      if (typeof result?.unlocked !== 'boolean') throw Error('스토어에서 구매 내역을 확인하지 못했습니다.');
+      return { unlocked: result.unlocked, message: result.message };
     },
   };
 }

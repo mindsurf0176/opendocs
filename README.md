@@ -27,9 +27,9 @@ OpenDocs lets you edit a paragraph on a page, update a spreadsheet, present slid
 
 | Category | Formats | Notes |
 | --- | --- | --- |
-| Word / Hangul | `.docx`, `.hwpx` (KS X 6101), `.hwp` (legacy 5.x read) | Opens directly in **Original layout** (`원본 양식`) live WYSIWYG editing (via [`@rhwp/core`](https://www.npmjs.com/package/@rhwp/core) SVG for Hangul and `@silurus/ooxml` for DOCX), paired with lossless in-place XML patching (`richInPlaceDiff.ts`), integrated heading outline panel, header/footer & hyperlink popovers, word/char status bar, and Print Preview SVG/PDF export; legacy `.hwp` saves to `.hwpx`/`.docx` |
+| Word / Hangul | `.docx`, `.hwpx` (KS X 6101), `.hwp` (5.x) | Edit in the original layout using @silurus/ooxml or @rhwp/core. Fill table cells, work with mixed text styles, and print with the original paper size. Supported HWP files save directly as HWP. Unsupported binary documents open read-only. |
 | Spreadsheets | `.xlsx`, `.ods` (read → `.xlsx`), `.csv`, `.tsv` | Opens directly in **Original layout** (`원본 양식`) live cell/formula editing (`XlsxWysiwygOverlay`) with undo/redo, cross-sheet formulas (`SUMIFS`, `COUNTIFS`, `INDEX`/`MATCH`, `IFNA`, etc.), source-preserving XML saves, and an optional structural/formatting editor (`서식·구조 편집`) for styling, merges, row/col insert & delete, and top-row freeze; legacy `.xls` is not supported |
-| Presentations | `.pptx` | Opens directly in **Original layout** (`원본 양식`) live slide/table/speaker-note editing powered by `@silurus/ooxml` (MIT, Rust/WASM) with lossless target XML patching, undo/redo sync, fullscreen slideshow presentation mode, and optional structural editing (`구조 편집`) |
+| Presentations | `.pptx` | Opens directly in **Original layout** (`원본 양식`) live slide/table/speaker-note editing powered by `@silurus/ooxml` (MIT, Rust/WASM) with targeted XML patching, undo/redo sync, fullscreen slideshow presentation mode, and optional structural editing (`구조 편집`) |
 | PDF | `.pdf` | HiDPI viewing, sidebar page thumbnails, draggable/selectable/resizable annotations (`signature`, `whiteout`, `highlight`, text/pen/note, signature pad & stamp upload), rotate/reorder/blank page/merge/page-range extract |
 | Text / Code | `.md`, `.txt`, `.json`, `.yaml`, HTML/CSS/JS/TS/Python/XML | CodeMirror 6 editor with Markdown split preview; JSON object arrays convert to `.xlsx`/`.csv` |
 
@@ -45,6 +45,9 @@ For DOCX, HWPX, XLSX, and PPTX, files open directly in **Original layout** live 
   - **Markdown / Text / JSON** → `.docx`, `.hwpx`, `.pdf`, `.html`, `.md`, `.txt`, plus `.xlsx`/`.csv` for JSON object arrays
   - PDF export embeds local Unicode/Korean TTF/OTF fonts in CLI/MCP via `@pdf-lib/fontkit` (or renders HiDPI pages in browsers) so CJK text exports without encoding failures.
 - **Print Preview & Settings (`Cmd/Ctrl+P`)**:
+  - **Compare layouts** (`양식 비교`) renders your pending changes and the last saved HWP, HWPX, DOCX, XLSX, PPTX or PDF on this device. Scan all pages, jump to a changed page, then use the arrows to zoom in on individual changes. Switch between both versions and the red pixel overlay. To compare with a reference PDF, choose **Original app output** in the print dialog and select **Compare with OpenDocs**. [Comparison limits](docs/layout-qa.md#기기에서-양식-비교)
+  - **Original app output** (`원본 앱 출력`) previews a PDF from Word, Excel, PowerPoint or Hancom Hangul. The standard Mac build can use installed Microsoft Office apps or LibreOffice. Windows can invoke desktop Office or Hangul. On iPhone and hosts without automation, open a PDF or a ZIP containing the PDF and document hashes. [Setup and limits](docs/layout-qa.md#원본-앱-출력)
+  - **Pin full output** keeps the linked PDF beside the editor on Mac. On iPhone switch between the editor and the output. Editing invalidates the link until the bytes match or a new output is provided. In **Compare outputs**, draw rectangles around intentional changes to count differences outside them.
   - **Original layout** (`원본 양식`) prints the last saved file. DOCX keeps its page sizes, margins, and page breaks; PPTX prints one slide per page at the original size, including supported masters and charts. If original rendering fails, review and confirm the editor-content preview before printing.
   - On Mac, **Save PDF and open** works for all supported documents and opens the result in Preview for printing. Choose the current page or enter a range such as `2–5, 8` to limit both the preview and the saved PDF. In the browser, use the system dialog to select pages for flowing documents such as Markdown or plain text.
   - **Save PDF** adds a selectable text layer to the rendered pages for supported file types, including DOCX, PPTX, and XLSX. Some drawing and chart text, text in images, and unsupported characters are not searchable. Saving an entire original PDF keeps its bytes; selecting a range copies its pages without rasterizing them.
@@ -52,14 +55,39 @@ For DOCX, HWPX, XLSX, and PPTX, files open directly in **Original layout** live 
   - HWP/HWPX keeps the original paper size and uses `@rhwp/core` SVG pages for browser system printing. The original-layout viewer flags fonts that appear unavailable locally. Original PDFs keep their page sizes, crop boxes, and rotation.
   - Choose **Editor content** (`편집 내용`) to include unsaved edits, change paper settings, print PPTX speaker notes, or print updated PDF annotations. CSV/TSV, Markdown, plain text, JSON, YAML, and code do not define source paper sizes; they print the current content with the selected paper settings.
 
-## Source Compatibility & Lossless Patching
+## Recovering local edits
 
-- **Surgical in-place XML patching (`patchMode: "in-place-xml"`)**: When editing existing `.docx`, `.hwpx`, `.pptx` (text, table cells, headers/footers, notes via GUI or CLI/MCP) or `.xlsx` (cell values and formulas via `set_cell` without `style` / `set_range`, plus value-only GUI saves), OpenDocs diffs against the opened baseline (`richInPlaceDiff.ts`, `xlsxInPlace.ts`, `inPlaceXml.ts`) and patches only the target XML parts inside the original archive. Untouched parts—such as styles, themes, borders, comments, custom number formats, shapes/drawings, printer settings, slide masters, charts, and unmodified sheets—stay byte-for-byte intact, and GUI saves overwrite the target directly without forcing a `-edited` copy.
-- **Safe overwrite protection on `model-rebuild`**: Operations that cannot be applied surgically (such as structural block/slide/sheet additions, style/merge changes, or ambiguous duplicate paragraphs) fall back to `model-rebuild`, which may alter layout or drop unsupported features.
-  - CLI/MCP returns `warnings` and `lostFeatures` and blocks overwriting the original formatted file unless `--out <new-file>` (recommended) or `--allow-lossy-overwrite` is specified.
-  - The GUI displays an inline warning banner only when a structural/lossy rebuild is required and routes Save to Save As (`<name>-edited.<ext>`) to protect the original file.
-  - Overwrites via CLI/MCP automatically create a snapshot in `.opendocs-history/` that can be restored with `opendocs rollback`.
-- **Verification scope**: Tested locally with **95 automated unit/integration tests across 10 files** (`richInPlaceSave.test.ts`, `wysiwygDoc.test.ts`, `wysiwygXlsx.test.ts`, `wysiwygPptx.test.ts`, `formats.test.ts`, `agent.test.ts`, `pro.test.ts`, `rhwpRenderer.test.ts`, `printPageRange.test.ts`, `odsPrintSettings.test.ts`) and **38 Playwright GUI E2E tests** (covering direct original-layout opening and live WYSIWYG editing for HWPX/HWP/DOCX/XLSX/PPTX, slide/sheet switching without false dirty flags, outline/header-footer/hyperlink/slideshow controls, selected-page PDF exports, searchable Korean text, XLSX headers/footers/print areas/scaling/charts, byte-preserving cell/document/slide saves, 390×844 mobile viewport scaling, `@rhwp/core` Hangul rendering, `@silurus/ooxml` rendering with Tauri CSP, cross-format conversion, Print Preview, in-place preservation guards, and P2 editor UX interactions), 4-format round-trip CLI `validate`/`inspect` + ZIP SHA-256 entry comparisons + macOS Quick Look (`qlmanage`) thumbnail verification on `.docx`/`.xlsx`/`.pptx`, macOS `.app` bundle build, Android release `.aab` build, and iOS `aarch64` `.xcarchive` physical-device build/install. Direct cross-opening in Microsoft Office and Hancom Office GUI has not yet been run in this environment (neither suite is installed on this Mac).
+OpenDocs periodically saves drafts during continuous typing. On macOS the window stays open if a pending draft cannot be saved. On iPhone, for files up to 64 MiB opened directly in a writable format, choose **원본 선택 후 저장** and reselect the original in Files. OpenDocs checks its name and SHA-256 against the last known contents before writing. **사본 저장** offers a new name and keeps the current edits in the tab.
+
+Each open document has a draft queue. Switching tabs and hiding the app request a checkpoint. **임시 저장됨** confirms the local recovery copy. Use **Save** to write a file. A forced shutdown before the transaction commits can still lose the last edits.
+
+Open **Recent documents** on the home screen and choose **복구** to reopen a draft. The history button opens any of up to five earlier versions as a separate copy. Recent settings can hide names or expire closed, saved records after 7, 30 or 90 days. Records stay on the device until deleted by default. Removing a record also removes its recovery data.
+
+## Editing an existing form
+
+On touch screens, use **이전 칸** and **다음 칸** to move between editable fields in Hangul and Word files. **확대 도움** shows text around the caret at a larger size without changing the page zoom. **완료** commits the input. For large DOCX forms, direct entry in blank cells requires an unambiguous address and an identical measurement render. Use **양식 작성** if the page cannot be verified. If an unstyled single-line Word paragraph shrinks and moves surrounding text, OpenDocs can set its original height as a minimum and verify the entire output again.
+
+With layout lock on, choose **Precision edit** (`정밀 편집`). Select a paragraph or a table cell in DOCX, HWP, or HWPX, a non-formula cell in XLSX, or a shape or table cell in PPTX. OpenDocs patches a separate copy in the original format, reads the value back at its source address, and compares every page. It accepts the edit only when visible changes stay inside your selected area. It rejects automatic text fitting. **Save copy** writes the exact bytes that passed inspection.
+
+The all-page comparison runs at up to 144 dpi. A second pass checks the edit and a 3 pt border at 300 dpi. Check any clipping or font warnings before saving. The document fonts panel can export and compare file fingerprints, versions and sample widths across devices.
+
+The default reference is the OpenDocs print layout. Pin a linked full PDF and use **Edit on output** (`출력 위 편집`) to compare two outputs from the same application. Zero changed pixels outside the selection refers to the last edit, renderer and comparison resolution. [Verification steps and limits](docs/layout-qa.md#정밀-편집)
+
+To restore a missing font in an Office or Hangul file, open **Document fonts** (`문서 글꼴`) in the sidebar and add a TTF or OTF file. OpenDocs stores these files on this device and leaves the original font names in your document.
+
+**Lock layout** (`원본 고정`) is on by default for existing DOCX, HWPX, HWP, XLSX, PPTX and PDF files. The lock button lets you opt into layout changes. In PDF, choose **Edit original** (`원본 편집`) for supported single-line text in standard fonts, solid color paths and form fields. Supported single-line PDF fields can display Korean using a bundled font subset. Printing an edited PDF keeps its page sizes by default. Scanned images and unsupported font encodings need a different workflow. A PDF overlay leaves the underlying content in the file.
+
+In DOCX, HWP and HWPX, tap before or after a line of text to place the cursor at its start or end. Pinch to zoom or choose **Fit** (`맞춤`) to return to page width.
+
+Click inside a table cell to edit it. Tab and Shift+Tab move between editable cells on the current page. For blank DOCX paragraphs and cells, OpenDocs measures positions in memory and checks that the page count, paper size and visible page pixels are unchanged. If you cannot select a blank cell directly, choose it in **Fill form** (`양식 작성`).
+
+The editor checks page count, surrounding content and cell bounds before saving. The editor tries tighter spacing and a smaller size on new text when needed. If the page still changes, it stops the save. Choose **Edited original layout** (`편집한 원본 양식`) in Print Preview to include pending changes at the original paper size.
+
+- Edits target source paragraphs and text ranges, PPTX shapes, tables and notes, or XLSX sheet and cell addresses. The writer preserves unrelated package parts.
+- Unlock before changing the document structure. For supported exports that require reconstruction, the editor offers **Save converted copy**. A rebuilt copy may lose formatting or other unsupported features.
+- In the CLI and MCP server, inspect the document first and check the dry run for `patchMode` and the actual diff. Use a separate `--out` path for rebuilt copies. Overwrites create a rollback snapshot in `.opendocs-history/` by default.
+
+See the [agent examples](docs/agent-guide.md) and [Office and Hancom PDF comparison workflow](docs/layout-qa.md). Fonts and application layout engines can affect line and page breaks. Check the final file in the application used for submission.
 
 ## Quick Start
 

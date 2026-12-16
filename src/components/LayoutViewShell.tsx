@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { usePageVisibility } from '../hooks/usePageVisibility';
+import type { HTMLAttributes, ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
 
 interface LayoutViewBannerProps {
@@ -44,4 +45,16 @@ export function LayoutViewLoading({ label = '원본 양식 불러오는 중…' 
       <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> {label}
     </div>
   );
+}
+
+/** The outer box is always addressable for page navigation and application search scrolling. */
+export function DeferredLayoutPage({ children, pageRef, ...props }: Omit<HTMLAttributes<HTMLDivElement>, 'children'> & {
+  children: () => ReactNode;
+  pageRef?: (element: HTMLDivElement | null) => void;
+}) {
+  const { ref, visible } = usePageVisibility<HTMLDivElement>();
+  return <div {...props} ref={(element) => { ref.current = element; pageRef?.(element); }}
+    data-page-mounted={visible ? 'true' : 'false'}>
+    {visible ? children() : null}
+  </div>;
 }

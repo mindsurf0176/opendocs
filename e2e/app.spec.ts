@@ -260,6 +260,20 @@ test('supports mobile viewport quick-action bar without horizontal overflow', as
   const bottomBar = page.getByTestId('mobile-bottom-bar');
   await expect(bottomBar).toBeVisible();
 
+  for (const trigger of [
+    page.getByRole('button', { name: '문서 목록 열기' }),
+    bottomBar.getByRole('button', { name: '더 보기' }),
+  ]) {
+    await trigger.click();
+    const drawer = page.locator('aside').filter({ has: page.getByTestId('convert-menu-btn') });
+    await drawer.getByRole('button', { name: '변환', exact: true }).click();
+    const menu = drawer.getByTestId('convert-menu-popover');
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await drawer.getByRole('button', { name: '사이드바 닫기' }).click();
+  }
+
   await bottomBar.getByRole('button', { name: '인쇄/PDF' }).click();
   const printDialog = page.getByRole('dialog', { name: '인쇄 미리보기 및 설정' });
   await expect(printDialog).toBeVisible();

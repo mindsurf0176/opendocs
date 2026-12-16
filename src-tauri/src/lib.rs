@@ -6,9 +6,11 @@ use tauri::State;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use tauri::{Emitter, Manager};
 
+mod atomic_save;
 #[cfg(target_os = "ios")]
 mod ios_export;
 mod mobile_billing;
+mod original_renderer;
 #[cfg(target_os = "macos")]
 mod print_html;
 
@@ -21,7 +23,24 @@ struct FileStatInfo {
     size: u64,
 }
 
-fn read_local_bytes(path: &str) -> std::io::Result<Vec<u8>> {
+fn read_local_bytes(path: &str, max_bytes: Option<u64>) -> std::io::Result<Vec<u8>> {
+    let read = |local: &std::path::Path| {
+        use std::io::{Error, ErrorKind, Read};
+        let Some(limit) = max_bytes else {
+            return std::fs::read(local);
+        };
+        let file = std::fs::File::open(local)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > limit {
+            return Err(Error::from(ErrorKind::InvalidData));
+        }
+        let mut bytes = Vec::new();
+        file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(Error::from(ErrorKind::InvalidData));
+        }
+        Ok(bytes)
+    };
     #[cfg(target_os = "ios")]
     if path.starts_with("file://") {
         use objc2_foundation::{NSString, NSURL};
@@ -37,18 +56,21 @@ fn read_local_bytes(path: &str) -> std::io::Result<Vec<u8>> {
         // Files may hand off a security-scoped URL. Imported copies already inside
         // the sandbox can still be read when starting access returns false.
         let scoped = unsafe { resource.startAccessingSecurityScopedResource() };
-        let bytes = std::fs::read(local);
+        let bytes = read(&local);
         if scoped {
             unsafe { resource.stopAccessingSecurityScopedResource() };
         }
         return bytes;
     }
-    std::fs::read(path)
+    read(std::path::Path::new(path))
 }
 
 #[tauri::command]
-async fn read_local_file(path: String) -> Result<tauri::ipc::Response, String> {
-    tauri::async_runtime::spawn_blocking(move || read_local_bytes(&path))
+async fn read_local_file(
+    path: String,
+    max_bytes: Option<u64>,
+) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || read_local_bytes(&path, max_bytes))
         .await
         .map_err(|_| "파일을 읽지 못했습니다.")?
         .map(tauri::ipc::Response::new)
@@ -56,8 +78,13 @@ async fn read_local_file(path: String) -> Result<tauri::ipc::Response, String> {
 }
 
 #[tauri::command]
-fn write_local_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
-    std::fs::write(&path, bytes).map_err(|e| format!("파일을 저장하지 못했습니다 ({path}): {e}"))
+async fn write_local_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        atomic_save::replace(std::path::Path::new(&path), &bytes)
+    })
+    .await
+    .map_err(|_| "저장 작업이 중단되었습니다.")?
+    .map_err(|e| format!("파일을 교체하지 못했습니다. 다른 이름으로 저장해 주세요. ({e})"))
 }
 
 #[tauri::command]
@@ -71,6 +98,20 @@ async fn export_ios_file(
     #[cfg(not(target_os = "ios"))]
     {
         let _ = (webview, name, bytes);
+        Err("이 기능은 iOS에서만 사용할 수 있습니다.".into())
+    }
+}
+
+#[tauri::command]
+async fn update_ios_original(
+    webview: tauri::Webview,
+    request: tauri::ipc::Request<'_>,
+) -> Result<bool, String> {
+    #[cfg(target_os = "ios")]
+    return ios_export::update_original(webview, request).await;
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (webview, request);
         Err("이 기능은 iOS에서만 사용할 수 있습니다.".into())
     }
 }
@@ -183,8 +224,13 @@ pub fn run() {
             read_local_file,
             write_local_file,
             export_ios_file,
+            update_ios_original,
             open_print_pdf,
             render_print_html_pdf,
+            original_renderer::original_renderer_available,
+            original_renderer::libreoffice_renderer_available,
+            original_renderer::render_sha256,
+            original_renderer::render_original_pdf,
             stat_local_file,
             take_pending_open_files,
             mobile_billing::mobile_billing_product,

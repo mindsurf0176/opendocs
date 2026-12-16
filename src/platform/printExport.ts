@@ -2,12 +2,12 @@ import { marked } from 'marked';
 import type { OpenDocument, SheetData, WorkbookModel } from '../types/document';
 import { cellKey, evaluateCellValue, formatCellDisplay } from '../formats/spreadsheet';
 import { getExtension } from '../formats/registry';
-import type { OfficeLayoutFormat, PrintTextRun } from './officeLayout';
+import type { OfficeLayout, OfficeLayoutFormat, PrintTextRun } from './officeLayout';
 import { PrintPageRangeError, selectPrintPageIndices } from './printPageRange';
 import { selectPdfPages, type OfficePrintPage } from './printPdf';
 
 export interface PrintSettings {
-  officeSource?: 'original' | 'editor';
+  officeSource?: 'original' | 'editor' | 'layout';
   paperSize: 'A4' | 'Letter' | 'B5';
   orientation: 'portrait' | 'landscape';
   marginMm: 10 | 18 | 25;
@@ -22,12 +22,12 @@ export interface PrintSettings {
 }
 
 // The same standalone HTML is used by the iframe and the isolated Mac print renderer.
-const printCsp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" />`;
+const printCsp = (withFonts = false) => `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ${withFonts ? 'font-src data:; ' : ''}img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" />`;
 
-type FixedPrintSource = { format: OfficeLayoutFormat | 'hwp' | 'hwpx' | 'pdf'; bytes: Uint8Array }
+export type FixedPrintSource = { format: OfficeLayoutFormat | 'hwp' | 'hwpx' | 'pdf'; bytes: Uint8Array }
   | { format: 'xlsx' | 'ods'; bytes: Uint8Array; activeSheet?: string };
 
-function getOriginalPrintSource(doc: OpenDocument): FixedPrintSource | undefined {
+export function getOriginalPrintSource(doc: OpenDocument): FixedPrintSource | undefined {
   if (doc.payload.kind === 'rich') {
     const { originalFormat, originalBytes } = doc.payload.data;
     if (doc.format === originalFormat && originalBytes) return { format: originalFormat, bytes: originalBytes };
@@ -45,6 +45,17 @@ function getOriginalPrintSource(doc: OpenDocument): FixedPrintSource | undefined
   if (doc.payload.kind === 'pdf') return { format: 'pdf', bytes: doc.payload.data.savedPrintBytes ?? doc.payload.data.sourceBytes };
 }
 
+/** The same bytes as a normal save. Comparison and print never opt into a lossy rebuild. */
+export async function currentPrintSource(doc: OpenDocument): Promise<FixedPrintSource> {
+  const source = getOriginalPrintSource(doc);
+  if (!source || source.format === 'ods' || source.format !== doc.format) throw Error('원본 양식을 찾을 수 없습니다.');
+  if (!doc.dirty) return source;
+  const { serializeDocumentToBytes } = await import('../formats');
+  const { bytes, actualFormat } = await serializeDocumentToBytes(doc, source.format, { allowRebuild: false });
+  if (actualFormat !== source.format) throw Error('원래 형식으로 저장할 수 없습니다.');
+  return { ...source, bytes };
+}
+
 export function canPrintOriginal(doc: OpenDocument): boolean {
   return Boolean(getOriginalPrintSource(doc));
 }
@@ -52,7 +63,9 @@ export function canPrintOriginal(doc: OpenDocument): boolean {
 export function getDefaultPrintSettings(doc: OpenDocument): PrintSettings {
   const isPres = doc.payload.kind === 'presentation';
   return {
-    officeSource: canPrintOriginal(doc) && !doc.dirty ? 'original' : 'editor',
+    officeSource: canPrintOriginal(doc) && !doc.dirty ? 'original' :
+      canPrintOriginal(doc) && doc.payload.kind !== 'text' &&
+        (doc.payload.kind === 'pdf' || doc.payload.data.layoutLocked || (doc.payload.kind === 'rich' && doc.payload.data.formMode)) ? 'layout' : 'editor',
     paperSize: 'A4',
     orientation: isPres ? 'landscape' : 'portrait',
     marginMm: 18,
@@ -183,7 +196,7 @@ function wrapHtmlDocument(
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  ${printCsp}
+  ${printCsp()}
   <title>${escapeHtml(title)}</title>
   <style>
     @page {
@@ -330,6 +343,22 @@ function fittedPageSize(fit: Pick<PrintSettings, 'paperSize' | 'orientation'>) {
   return fit.orientation === 'landscape' ? { widthPt: h, heightPt: w } : { widthPt: w, heightPt: h };
 }
 
+// Preview and comparison must render the exact same bytes with the same page geometry.
+export async function openPrintLayout(
+  name: string, source: FixedPrintSource, allSheets: boolean, signal?: AbortSignal, pageRange?: string,
+  currentDate = Date.now(),
+): Promise<OfficeLayout> {
+  signal?.throwIfAborted();
+  const { format, bytes } = source;
+  if (format === 'xlsx' || format === 'ods') {
+    const { loadSpreadsheetPrintLayout } = await import('./xlsxPrintLayout');
+    return loadSpreadsheetPrintLayout(format, bytes, source.activeSheet, allSheets, signal, name, new Date(currentDate));
+  }
+  if (format === 'pdf') return (await import('./pdfBrowser')).loadPdfPrintLayout(bytes, signal, pageRange);
+  if (format === 'hwp' || format === 'hwpx') return (await import('./rhwpRenderer')).loadHangulPrintLayout(bytes, signal);
+  return (await import('./officeLayout')).loadOfficeLayout(format, bytes, currentDate);
+}
+
 async function buildOriginalOfficePrintPreview(
   name: string,
   source: FixedPrintSource,
@@ -340,13 +369,8 @@ async function buildOriginalOfficePrintPreview(
 ): Promise<PrintPreview> {
   signal?.throwIfAborted();
   const { format, bytes } = source;
-  const layout = format === 'xlsx' || format === 'ods'
-    ? await (await import('./xlsxPrintLayout')).loadSpreadsheetPrintLayout(format, bytes, source.activeSheet, allSheets, signal, name)
-    : format === 'pdf'
-      ? await (await import('./pdfBrowser')).loadPdfPrintLayout(bytes, signal, pageRange)
-      : format === 'hwpx' || format === 'hwp'
-        ? await (await import('./rhwpRenderer')).loadHangulPrintLayout(bytes, signal)
-        : await (await import('./officeLayout')).loadOfficeLayout(format, bytes);
+  const layout = await openPrintLayout(name, source, allSheets, signal, pageRange);
+  let printFonts = '';
   const pageLabel = layout.pageLabel ?? ((index: number) => format === 'pptx' ? `슬라이드 ${index + 1}` : `문서 ${index + 1}쪽`);
   const canvas = document.createElement('canvas');
   const pageRules: string[] = [];
@@ -380,6 +404,7 @@ async function buildOriginalOfficePrintPreview(
       if (!markup || '__TAURI_INTERNALS__' in window || format === 'hwp' || format === 'hwpx') {
         await layout.render(canvas, index, imageWidth, 1);
         signal?.throwIfAborted();
+        if (layout.hasMissingParts?.()) throw Error('표시되지 않은 요소가 있어 원본 양식을 인쇄할 수 없습니다.');
         dataUrl = canvas.toDataURL('image/png');
         if (!dataUrl.startsWith('data:image/png;')) throw new Error('Invalid print image');
         if (layout.textRuns && (format !== 'pdf' || fit)) {
@@ -412,13 +437,15 @@ async function buildOriginalOfficePrintPreview(
       if (position + 1 < pageIndices.length) await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
     if (!pages.length) throw new Error('No Office pages to print');
+    if (layout.printFontCss) printFonts = await layout.printFontCss();
   } finally {
     layout.destroy();
     canvas.width = canvas.height = 0;
   }
 
   const html = `<!doctype html>
-<html lang="ko"><head><meta charset="UTF-8" />${printCsp}<title>${escapeHtml(name)}</title><style>
+<html lang="ko"><head><meta charset="UTF-8" />${printCsp(Boolean(printFonts))}<title>${escapeHtml(name)}</title><style>
+  ${printFonts}
   @page { size: ${pageClasses.keys().next().value}; margin: 0; }
   ${pageRules.join('\n  ')}
   ${pageStyles.join('\n  ')}
@@ -450,6 +477,12 @@ export async function buildPrintPreview(
   signal?.throwIfAborted();
   const settings = { ...getDefaultPrintSettings(doc), ...partialSettings };
   const original = settings.officeSource === 'original' ? getOriginalPrintSource(doc) : undefined;
+  if (settings.officeSource === 'layout') {
+    const source = getOriginalPrintSource(doc);
+    if (!source || source.format === 'ods') throw Error('원본 레이아웃이 없습니다.');
+    const current = await currentPrintSource(doc);
+    return buildOriginalOfficePrintPreview(doc.name, current, settings.spreadsheetScope === 'all', signal, undefined, settings.pageRange);
+  }
   if (doc.payload.kind === 'pdf' && typeof window !== 'undefined') {
     const { serializePdf } = await import('../formats/pdf');
     const data = doc.payload.data;
@@ -468,7 +501,7 @@ export async function buildPrintPreview(
   return buildEditorPrintPreview(doc, settings, signal);
 }
 
-export async function buildMacHtmlPrintPreview(
+export async function buildPdfPrintPreview(
   name: string, bytes: Uint8Array, pageRange: string | undefined, signal?: AbortSignal,
 ): Promise<PrintPreview> {
   return buildOriginalOfficePrintPreview(name, { format: 'pdf', bytes }, false, signal, undefined, pageRange);
@@ -509,13 +542,11 @@ async function buildEditorPrintPreview(doc: OpenDocument, settings: PrintSetting
   if (doc.payload.kind === 'rich' && (doc.format === 'hwpx' || doc.format === 'hwp') && typeof window !== 'undefined') {
     try {
       const data = doc.payload.data;
-      const { serializeHwpx } = await import('../formats/hwpx');
-      const bytes = await serializeHwpx(data.html, {
-        headerText: data.headerText,
-        footerText: data.footerText,
-        originalBytes: data.originalFormat === 'hwpx' ? data.originalBytes : undefined,
-      });
-      return await buildOriginalOfficePrintPreview(doc.name, { format: 'hwpx', bytes }, false, signal, settings, settings.pageRange);
+      const { prepareOriginal } = await import('../formats/richInPlaceDiff');
+      const result = await prepareOriginal(data);
+      if (!result) throw Error('원본 형식으로 편집 내용을 준비할 수 없습니다.');
+      const {bytes} = result;
+      return await buildOriginalOfficePrintPreview(doc.name, { format: doc.format, bytes }, false, signal, settings, settings.pageRange);
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof PrintPageRangeError) throw error;
@@ -539,8 +570,11 @@ export function printHtmlViaIframe(html: string): void {
     const content = iframe.contentWindow;
     if (!content) { iframe.remove(); return; }
     content.addEventListener('afterprint', () => iframe.remove(), { once: true });
-    content.focus();
-    content.print();
+    void content.document.fonts.ready.then(() => {
+      if (!iframe.isConnected) return;
+      content.focus();
+      content.print();
+    });
   }, { once: true });
   iframe.srcdoc = html;
   document.body.appendChild(iframe);

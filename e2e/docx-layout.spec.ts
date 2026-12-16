@@ -122,6 +122,8 @@ test('DOCX original view renders page breaks, headers, footers and table shading
   await page.getByRole('button', { name: '찾기', exact: true }).click();
   await expect(editor).toBeVisible();
   await expect(editor).toContainText('Edited');
+  await expect(page.getByRole('textbox', { name: '문서 머리글' })).toBeDisabled();
+  await page.getByTestId('layout-lock').click();
   await page.getByRole('textbox', { name: '문서 머리글' }).fill('UPDATED HEADER');
   await page.setViewportSize({ width: 1280, height: 800 });
   const [editedDownload] = await Promise.all([
@@ -224,7 +226,8 @@ test('DOCX original print preserves both source pages and their paper size in PD
   await page.keyboard.type(' UnprintedChange');
   await expect(page.locator('.rich-editor-content .ProseMirror')).toContainText('UnprintedChange');
   await page.getByTestId('mobile-bottom-bar').getByRole('button', { name: /인쇄/ }).click();
-  await expect(modal.getByLabel('인쇄 기준')).toHaveValue('editor');
+  await expect(modal.getByLabel('인쇄 기준')).toHaveValue('layout');
+  await modal.getByLabel('인쇄 기준').selectOption('editor');
   await expect(frame.locator('main')).toContainText('UnprintedChange');
   await modal.getByLabel('인쇄 기준').selectOption('original');
   await expect(modal).toContainText('저장하지 않은 편집은 포함되지 않습니다.');

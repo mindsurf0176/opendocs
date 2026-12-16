@@ -10,7 +10,8 @@ export async function ensureNodeDom(): Promise<void> {
     return;
   }
   const { JSDOM } = await import('jsdom');
-  const dom = new JSDOM('<!doctype html><html><body></body></html>');
+  // PDF.js schedules display rendering through window.requestAnimationFrame.
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true });
   const g = globalThis as Record<string, unknown>;
   g.window = dom.window;
   g.document = dom.window.document;

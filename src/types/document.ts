@@ -24,7 +24,7 @@ export interface FormatMetadata {
   mimeTypes: string[];
   accentHex: string;
   saveExtension: string;
-  /** True if saving natively writes a different target format (e.g. legacy .hwp -> .hwpx). */
+  /** True if saving natively writes a different target format (e.g. legacy .xls -> .xlsx). */
   saveNotice?: string;
 }
 
@@ -72,12 +72,14 @@ export interface SheetData {
 
 export interface SheetBaselineSnapshot {
   name: string;
+  freezeTopRow?: boolean;
   cells: Record<string, { raw: string; styleKey: string }>;
   colWidthsKey: string;
   mergesKey: string;
 }
 
 export interface WorkbookModel {
+  layoutLocked?: boolean;
   sheets: SheetData[];
   activeSheetIndex: number;
   delimiter?: ',' | '\t';
@@ -94,6 +96,8 @@ export type SlideElementType = 'text' | 'shape' | 'image' | 'table';
 
 export interface SlideElement {
   id: string;
+  /** Local p:cNvPr/@id on the original slide. Shape and table IDs can overlap. */
+  shapeId?: string;
   type: SlideElementType;
   /** Percentages (0..100) relative to slide width/height */
   x: number;
@@ -115,13 +119,22 @@ export interface SlideElement {
 
 export interface SlideData {
   id: string;
+  sourcePath?: string;
   background: string;
   elements: SlideElement[];
   notes: string;
 }
 
 export interface PresentationModel {
+  layoutLocked?: boolean;
   aspectRatio: '16:9' | '4:3';
+  originalAspectRatio?: '16:9' | '4:3';
+  originalSlides?: SlideData[];
+  /** Addressed edits since the original snapshot. Range offsets are UTF-16, end exclusive. */
+  slideTextEdits?: Array<{
+    sourcePath: string; shapeId: string; row?: number; col?: number;
+    range: { start: number; end: number }; expectedText: string; text: string;
+  }>;
   slides: SlideData[];
   activeSlideIndex: number;
   /** Original .pptx bytes retained for lossless in-place XML patching */
@@ -165,6 +178,9 @@ export interface PdfPageItem {
 }
 
 export interface PdfModel {
+  layoutLocked?: boolean;
+  original?: ReturnType<typeof import('../formats/pdfOriginal').inspectPdfOriginal>;
+  replacements?: Record<string,string>;
   sourceBytes: Uint8Array;
   /** Last saved PDF, separate from the base used by ongoing page/annotation edits. */
   savedPrintBytes?: Uint8Array;
@@ -180,6 +196,11 @@ export interface RichBaselineSnapshot {
 }
 
 export interface RichDocumentModel {
+  /** Source addresses and ordered operations. HTML is a projection for input and export. */
+  native?: import('../formats/nativeRich').NativeRich;
+  formMode?: boolean;
+  /** Preserve layout on input files. formMode further restricts editing to cells. */
+  layoutLocked?: boolean;
   html: string;
   headerText?: string;
   footerText?: string;

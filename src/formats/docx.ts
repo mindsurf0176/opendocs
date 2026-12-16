@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { anchorParagraph, nativeDocument, type ParagraphAnchor } from './nativeRich';
 import {
   AlignmentType,
   Document as DocxDocument,
@@ -105,6 +106,7 @@ async function extractPlainTextFromPart(zip: JSZip, partPath: string): Promise<s
 
 export async function parseDocx(bytes: Uint8Array): Promise<RichDocumentModel> {
   const warnings: string[] = [];
+  const anchors: ParagraphAnchor[] = [];
   const zip = await JSZip.loadAsync(bytes);
   const docXmlFile = zip.file('word/document.xml');
   if (!docXmlFile) {
@@ -243,6 +245,10 @@ export async function parseDocx(bytes: Uint8Array): Promise<RichDocumentModel> {
     if (!inner) return '';
 
     const styles: string[] = [];
+    const size = Number(getAttrLocal(rPr ? getFirstDirectChild(rPr, 'sz') : null, 'val'));
+    const spacing = Number(getAttrLocal(rPr ? getFirstDirectChild(rPr, 'spacing') : null, 'val'));
+    if (spacing) styles.push(`letter-spacing: ${spacing / 20}pt`);
+    if (size > 0) styles.push(`font-size: ${size / 2}pt`);
     if (colorVal && colorVal !== 'auto' && /^[0-9a-fA-F]{6}$/.test(colorVal)) {
       styles.push(`color: #${colorVal}`);
     }
@@ -260,6 +266,7 @@ export async function parseDocx(bytes: Uint8Array): Promise<RichDocumentModel> {
   };
 
   const renderParagraph = (p: Element): { html: string; listKind: 'ol' | 'ul' | null } => {
+    anchors.push(anchorParagraph(p, 'word/document.xml'));
     const pPr = getFirstDirectChild(p, 'pPr');
     const pStyle = pPr ? getAttrLocal(getFirstDirectChild(pPr, 'pStyle'), 'val') : null;
     const numPr = pPr ? getFirstDirectChild(pPr, 'numPr') : null;
@@ -347,8 +354,9 @@ export async function parseDocx(bytes: Uint8Array): Promise<RichDocumentModel> {
             };
           }
         } else {
-          const ps = getDirectChildrenByLocalName(tc, 'p');
-          const inner = ps.map((p) => renderParagraph(p).html).join('') || '<p></p>';
+          const inner = Array.from(tc.children).map(c =>
+            c.localName === 'p' ? renderParagraph(c).html :
+              c.localName === 'tbl' ? renderTable(c) : '').join('') || '<p></p>';
           const cellObj: ParsedTableCell = {
             html: inner,
             colSpan,
@@ -423,6 +431,7 @@ export async function parseDocx(bytes: Uint8Array): Promise<RichDocumentModel> {
 
   return {
     html: blocks.join('\n') || '<p></p>',
+    native: nativeDocument(originalCopy, anchors, blocks.join('\n') || '<p></p>'),
     headerText: headerText || undefined,
     footerText: footerText || undefined,
     warnings,

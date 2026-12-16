@@ -11,6 +11,80 @@ use tokio::sync::oneshot;
 
 type Outcome = Result<Option<String>, String>;
 
+pub async fn update_original(
+    webview: tauri::Webview,
+    request: tauri::ipc::Request<'_>,
+) -> Result<bool, String> {
+    use std::ffi::{c_char, c_void, CString};
+    use tauri::ipc::InvokeBody;
+    type Sender = oneshot::Sender<i32>;
+    extern "C" {
+        fn opendocs_choose_original(
+            presenter: *mut c_void,
+            name: *const c_char,
+            expected: *const c_char,
+            bytes: *const u8,
+            length: usize,
+            context: *mut c_void,
+            completion: extern "C" fn(*mut c_void, i32),
+        );
+    }
+    extern "C" fn finish(context: *mut c_void, result: i32) {
+        // The Swift delegate owns this one-shot sender until cancellation or completion.
+        let sender = unsafe { Box::from_raw(context.cast::<Sender>()) };
+        let _ = sender.send(result);
+    }
+    let header = |key: &str| {
+        request
+            .headers()
+            .get(key)
+            .and_then(|value| CString::new(value.as_bytes()).ok())
+            .ok_or("원본의 파일 정보를 확인하지 못했습니다.")
+    };
+    let name = header("x-opendocs-name")?;
+    let hash = header("x-opendocs-sha256")?;
+    if hash.as_bytes().len() != 64
+        || !hash.as_bytes().iter().all(u8::is_ascii_hexdigit)
+        || name.as_bytes().len() > 2048
+    {
+        return Err("원본 정보가 올바르지 않습니다.".into());
+    }
+    let bytes = match request.body() {
+        InvokeBody::Raw(data) if data.len() <= 64 * 1024 * 1024 => data.clone(),
+        _ => return Err("원본을 안전하게 교체할 수 없습니다. 사본으로 저장하세요.".into()),
+    };
+    let (sender, receiver) = oneshot::channel::<i32>();
+    webview
+        .with_webview(move |view| {
+            let presenter = view.view_controller();
+            if presenter.is_null() || MainThreadMarker::new().is_none() {
+                return;
+            }
+            unsafe {
+                opendocs_choose_original(
+                    presenter.cast(),
+                    name.as_ptr(),
+                    hash.as_ptr(),
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    Box::into_raw(Box::new(sender)).cast(),
+                    finish,
+                );
+            }
+        })
+        .map_err(|_| "파일 선택기를 열 수 없습니다.")?;
+    match receiver.await {
+        Ok(0) => Ok(false),
+        Ok(1) => Ok(true),
+        Ok(2) => Err("열었을 때와 내용이 다릅니다. 원본을 보호하려면 사본으로 저장하세요.".into()),
+        Ok(4) => Err("파일 이름이 다릅니다. 처음 열었던 원본을 선택하세요.".into()),
+        Ok(5) => Err(
+            "기록 후 내용을 확인하지 못했습니다. 파일 앱에서 확인하고 사본을 저장하세요.".into(),
+        ),
+        _ => Err("원본에 쓸 수 없습니다. 쓰기 권한을 확인하거나 사본으로 저장하세요.".into()),
+    }
+}
+
 struct ExportJob {
     _dir: tempfile::TempDir,
     sender: RefCell<Option<oneshot::Sender<Outcome>>>,

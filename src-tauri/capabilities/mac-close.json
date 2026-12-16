@@ -1,0 +1,7 @@
+{
+  "identifier": "mac-close",
+  "description": "Allow the main window to finish closing after the recovery checkpoint commits",
+  "platforms": ["macOS"],
+  "windows": ["main"],
+  "permissions": ["core:window:allow-destroy"]
+}

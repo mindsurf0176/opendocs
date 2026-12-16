@@ -3,7 +3,14 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    // NDK r27 still defaults to 4 KiB. Apply the alignment to the final
+    // Android shared library without changing desktop or iOS linking.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,common-page-size=16384");
+    }
     println!("cargo:rerun-if-changed=apple/StoreKitBridge.swift");
+    println!("cargo:rerun-if-changed=apple/OriginalFile.swift");
     compile_apple_storekit_bridge();
     tauri_build::build();
 }
@@ -17,9 +24,21 @@ fn compile_apple_storekit_bridge() {
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "aarch64".to_string());
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
 
-    let (sdk_name, swift_target, swift_lib_subdir) = match (target_os.as_str(), target_arch.as_str(), target_env.as_str()) {
-        ("ios", "aarch64", "sim") => ("iphonesimulator", "arm64-apple-ios15.0-simulator", "iphonesimulator"),
-        ("ios", "x86_64", "sim") => ("iphonesimulator", "x86_64-apple-ios15.0-simulator", "iphonesimulator"),
+    let (sdk_name, swift_target, swift_lib_subdir) = match (
+        target_os.as_str(),
+        target_arch.as_str(),
+        target_env.as_str(),
+    ) {
+        ("ios", "aarch64", "sim") => (
+            "iphonesimulator",
+            "arm64-apple-ios15.0-simulator",
+            "iphonesimulator",
+        ),
+        ("ios", "x86_64", "sim") => (
+            "iphonesimulator",
+            "x86_64-apple-ios15.0-simulator",
+            "iphonesimulator",
+        ),
         ("ios", "aarch64", _) => ("iphoneos", "arm64-apple-ios15.0", "iphoneos"),
         ("macos", "aarch64", _) => ("macosx", "arm64-apple-macosx12.0", "macosx"),
         ("macos", "x86_64", _) => ("macosx", "x86_64-apple-macosx12.0", "macosx"),
@@ -39,13 +58,24 @@ fn compile_apple_storekit_bridge() {
         "xcrun --sdk {sdk_name} --show-sdk-path failed: {}",
         String::from_utf8_lossy(&sdk_output.stderr)
     );
-    let sdk_path = String::from_utf8_lossy(&sdk_output.stdout).trim().to_string();
+    let sdk_path = String::from_utf8_lossy(&sdk_output.stdout)
+        .trim()
+        .to_string();
 
-    let swiftc_status = Command::new("xcrun")
-        .args([
+    let mut compiler = Command::new("xcrun");
+    if target_os == "ios" {
+        compiler.args([
             "--sdk",
             sdk_name,
             "swiftc",
+            "-whole-module-optimization",
+            "apple/OriginalFile.swift",
+        ]);
+    } else {
+        compiler.args(["--sdk", sdk_name, "swiftc"]);
+    }
+    let swiftc_status = compiler
+        .args([
             "-parse-as-library",
             "-O",
             "-target",
@@ -59,10 +89,17 @@ fn compile_apple_storekit_bridge() {
         ])
         .status()
         .expect("failed to invoke swiftc");
-    assert!(swiftc_status.success(), "swiftc compilation of StoreKitBridge.swift failed");
+    assert!(
+        swiftc_status.success(),
+        "swiftc compilation of StoreKitBridge.swift failed"
+    );
 
     let ar_status = Command::new("ar")
-        .args(["rcs", lib_path.to_str().unwrap(), obj_path.to_str().unwrap()])
+        .args([
+            "rcs",
+            lib_path.to_str().unwrap(),
+            obj_path.to_str().unwrap(),
+        ])
         .status()
         .expect("failed to invoke ar");
     assert!(ar_status.success(), "ar failed for libopendocs_storekit.a");
@@ -74,7 +111,8 @@ fn compile_apple_storekit_bridge() {
 
     if let Ok(swiftc_path_out) = Command::new("xcrun").args(["-f", "swiftc"]).output() {
         if swiftc_path_out.status.success() {
-            let swiftc_path = PathBuf::from(String::from_utf8_lossy(&swiftc_path_out.stdout).trim());
+            let swiftc_path =
+                PathBuf::from(String::from_utf8_lossy(&swiftc_path_out.stdout).trim());
             if let Some(toolchain_usr) = swiftc_path.parent().and_then(|p| p.parent()) {
                 let swift_lib = toolchain_usr.join("lib/swift").join(swift_lib_subdir);
                 if swift_lib.exists() {

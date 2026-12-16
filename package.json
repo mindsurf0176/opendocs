@@ -1,6 +1,6 @@
 {
   "name": "opendocs",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Offline-first universal document editor, CLI, and MCP server for DOCX, HWPX, HWP, XLSX, PPTX, PDF, Markdown, and code",
   "license": "MIT",
   "private": true,

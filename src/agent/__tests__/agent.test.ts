@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
@@ -14,7 +14,7 @@ import {
   searchDocument,
   validateDocument,
 } from '../engine';
-import { handleMcpRequest } from '../mcpServer';
+import { executeMcpTool, handleMcpRequest } from '../mcpServer';
 
 function mcpResult<T>(res: { result?: unknown } | null | undefined): T {
   expect(res?.result).toBeDefined();
@@ -107,6 +107,24 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
     expect(parsedJson.platforms[0]).toBe('web-agent');
   });
 
+  it('never treats a hard link to the input as a separate conversion or rebuilt copy', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opendocs-alias-'));
+    try {
+      const { bytes } = await serializeDocumentToBytes(await createSampleDocument('hwpx'));
+      const source = path.join(tmpDir, 'original.hwpx');
+      const outputPath = path.join(tmpDir, 'alias.hwpx');
+      await writeFile(source, bytes);
+      await link(source, outputPath);
+      await expect(executeMcpTool('opendocs_edit', {
+        path: source, outputPath, ops: [{op:'insert_block',afterIndex:0,markdown:'새 문장'}],
+      })).rejects.toThrow(/다른 파일/);
+      await expect(executeMcpTool('opendocs_convert', {inputPath:source,outputPath})).rejects.toThrow(/다른 파일/);
+      expect(Buffer.from(bytes).equals(await readFile(source))).toBe(true);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('handles full MCP JSON-RPC lifecycle (initialize, tools/list, edit dryRun & save, convert, diff)', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opendocs-mcp-'));
     try {
@@ -171,10 +189,9 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
     }
   });
 
-  it('uses lossless in-place XML patching for split runs & custom styles on HWPX, DOCX, and PPTX + backup/rollback', async () => {
+  it('patches split HWPX runs, preserves border styles and rolls back from the backup', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opendocs-inplace-'));
     try {
-      // 1. HWPX with split runs + custom borderFillIDRef="99"
       const hwpxSample = await createSampleDocument('hwpx');
       const { bytes: baseHwpx } = await serializeDocumentToBytes(hwpxSample);
       const hZip = await JSZip.loadAsync(baseHwpx);
@@ -224,8 +241,14 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
       const restoredZip = await JSZip.loadAsync(await readFile(hwpxPath));
       const restoredSec = await restoredZip.file('Contents/section0.xml')!.async('string');
       expect(restoredSec).not.toContain('한글 2026');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // 2. DOCX with split runs & custom shading <w:shd w:fill="FFEEAA"/>
+  it('patches split DOCX runs in place without replacing cell shading', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opendocs-docx-inplace-'));
+    try {
       const docxSample = await createSampleDocument('docx');
       const { bytes: baseDocx } = await serializeDocumentToBytes(docxSample);
       const dZip = await JSZip.loadAsync(baseDocx);
@@ -255,8 +278,14 @@ describe('OpenDocs AI Agent Engine & MCP Protocol', () => {
       const afterDocXml = await afterDocxZip.file('word/document.xml')!.async('string');
       expect(afterDocXml).toContain('FFEEAA');
       expect(afterDocXml).toContain('OpenDocs Enterprise');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 
-      // 3. PPTX lossless in-place patch
+  it('patches PPTX slide text in place', async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'opendocs-pptx-inplace-'));
+    try {
       const pptxPath = path.join(tmpDir, 'deck.pptx');
       await handleMcpRequest({
         id: 13,

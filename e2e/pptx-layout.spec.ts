@@ -92,6 +92,7 @@ test('PPTX original view draws masters and charts locally without changing the f
   await expect(canvas).toBeVisible();
   expect((await canvas.boundingBox())!.width).toBeLessThanOrEqual(390);
   if (process.env.OPENDOCS_QA_CAPTURES) await page.screenshot({ path: info.outputPath('pptx-mobile.png') });
+  await page.getByTestId('layout-lock').click();
   await edit.click();
   await page.getByTitle('표 추가').click();
   await expect(page.getByTestId('slide-element').last().locator('tr')).toHaveCount(3);
@@ -181,6 +182,7 @@ test('PPTX original print keeps slide masters, charts and the authored PDF page 
   await notes.check();
   await expect(frame.locator('.slide-notes')).toContainText('Discuss the quarterly trend.');
   await modal.getByRole('button', { name: '인쇄 창 닫기' }).click();
+  await page.getByTestId('layout-lock').click();
   await page.getByTestId('pptx-mode-edit').click();
   await page.getByTitle('표 추가').click();
   await page.getByTestId('print-modal-btn').click();

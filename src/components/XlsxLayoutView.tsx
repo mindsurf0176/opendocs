@@ -1,3 +1,5 @@
+import { useDocumentFonts } from '../hooks/useDocumentFonts';
+import { officeOptions } from '../platform/documentFonts';
 import { useEffect, useRef, useState } from 'react';
 import type { XlsxViewer } from '@silurus/ooxml/xlsx';
 import { LayoutViewBanner, LayoutViewError, LayoutViewLoading } from './LayoutViewShell';
@@ -11,6 +13,7 @@ interface XlsxLayoutViewProps {
 }
 
 export function XlsxLayoutView({ bytes, dirty, activeSheet, onSelectSheet, onSwitchToEdit }: XlsxLayoutViewProps) {
+  const fonts = useDocumentFonts();
   const hostRef = useRef<HTMLDivElement>(null);
   const activeSheetRef = useRef(activeSheet);
   const onSelectSheetRef = useRef(onSelectSheet);
@@ -33,11 +36,10 @@ export function XlsxLayoutView({ bytes, dirty, activeSheet, onSelectSheet, onSwi
     };
     void (async () => {
       try {
-        const { XlsxViewer } = await import('@silurus/ooxml/xlsx');
+        const { XlsxViewer, fontResolver } = await import('@silurus/ooxml/xlsx');
         if (cancelled) return;
         viewer = new XlsxViewer(mount, {
-          fonts: [],
-          workerTimeoutMs: 15_000,
+          ...officeOptions(fontResolver),
           enableHyperlinks: false,
           hiddenSheetMode: 'skip',
           errorPlaceholder: { title: '표시할 수 없는 요소' },
@@ -66,7 +68,7 @@ export function XlsxLayoutView({ bytes, dirty, activeSheet, onSelectSheet, onSwi
       viewer?.destroy();
       mount.remove();
     };
-  }, [bytes]);
+  }, [bytes, fonts]);
 
   const ready = result?.bytes === bytes;
   const failed = ready && result.failed;

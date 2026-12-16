@@ -28,7 +28,7 @@ describe('DOCX / HWPX lossless in-place save via serializeDocumentToBytes', () =
     );
     const originalBytes = await zip.generateAsync({ type: 'uint8array' });
 
-    const opened = await openDocumentFromBytes('report.docx', originalBytes, {
+    const opened = await openDocumentFromBytes('report.docx', originalBytes, { layoutLocked: false,
       forceFormat: 'docx',
     });
     expect(opened.payload.kind).toBe('rich');
@@ -89,7 +89,7 @@ describe('DOCX / HWPX lossless in-place save via serializeDocumentToBytes', () =
     zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
     const originalBytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 
-    const opened = await openDocumentFromBytes('draft.hwpx', originalBytes, {
+    const opened = await openDocumentFromBytes('draft.hwpx', originalBytes, { layoutLocked: false,
       forceFormat: 'hwpx',
     });
     expect(opened.payload.kind).toBe('rich');
@@ -190,7 +190,7 @@ describe('DOCX / HWPX lossless in-place save via serializeDocumentToBytes', () =
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="1" w:author="QA"><w:p><w:r><w:t>DOCX 보존 주석</w:t></w:r></w:p></w:comment></w:comments>',
     );
     const originalBytes = await zip.generateAsync({ type: 'uint8array' });
-    const opened = await openDocumentFromBytes('rich-cases.docx', originalBytes, { forceFormat: 'docx' });
+    const opened = await openDocumentFromBytes('rich-cases.docx', originalBytes, { layoutLocked: false, forceFormat: 'docx' });
     expect(opened.payload.kind).toBe('rich');
     if (opened.payload.kind !== 'rich') return;
 
@@ -248,7 +248,7 @@ describe('DOCX / HWPX lossless in-place save via serializeDocumentToBytes', () =
     zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
     const originalBytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 
-    const opened = await openDocumentFromBytes('rich-cases.hwpx', originalBytes, { forceFormat: 'hwpx' });
+    const opened = await openDocumentFromBytes('rich-cases.hwpx', originalBytes, { layoutLocked: false, forceFormat: 'hwpx' });
     expect(opened.payload.kind).toBe('rich');
     if (opened.payload.kind !== 'rich') return;
 
@@ -307,7 +307,7 @@ describe('DOCX / HWPX lossless in-place save via serializeDocumentToBytes', () =
       }],
     });
     const originalBytes = new Uint8Array(await Packer.toBuffer(doc));
-    const opened = await openDocumentFromBytes('vmerge.docx', originalBytes, { forceFormat: 'docx' });
+    const opened = await openDocumentFromBytes('vmerge.docx', originalBytes, { layoutLocked: false, forceFormat: 'docx' });
     expect(opened.payload.kind).toBe('rich');
     if (opened.payload.kind !== 'rich') return;
 

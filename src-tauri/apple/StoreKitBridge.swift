@@ -204,17 +204,10 @@ public func opendocs_storekit_restore(
           callback: callback
         )
       } catch {
-        emitJSON(
-          [
-            "unlocked": false,
-            "message": error.localizedDescription,
-          ],
-          ctx: ctx,
-          callback: callback
-        )
+        emitJSON(["error": error.localizedDescription], ctx: ctx, callback: callback)
       }
     } else {
-      emitJSON(["unlocked": false], ctx: ctx, callback: callback)
+      emitJSON(["error": "구매 내역을 확인할 수 없습니다."], ctx: ctx, callback: callback)
     }
   }
 }

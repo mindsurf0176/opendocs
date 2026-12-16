@@ -2,6 +2,7 @@ import { marked } from 'marked';
 import type { OpenDocument, SheetData, WorkbookModel } from '../types/document';
 import { serializeDocx } from './docx';
 import { serializeHwpx } from './hwpx';
+import { prepareOriginal } from './richInPlaceDiff';
 import { serializePptx } from './pptx';
 import { serializePdf } from './pdf';
 import { serializeTextDocument } from './text';
@@ -469,6 +470,19 @@ export async function convertDocumentToTarget(
     const canPreserveOriginal =
       (target === 'hwpx' && data.originalFormat === 'hwpx') ||
       (target === 'docx' && data.originalFormat === 'docx');
+    if (target === 'hwpx' && data.originalFormat === 'hwp') {
+      const edited = await prepareOriginal(data);
+      if (!edited) throw Error('원본 편집을 확인할 수 없어 HWPX 변환을 중단했습니다.');
+      const { convertHwpToHwpxViaRhwp } = await import('../platform/rhwpRenderer');
+      const converted = await convertHwpToHwpxViaRhwp(edited.bytes);
+      if (!converted) throw Error('이 HWP 문서를 HWPX로 내보내지 못했습니다.');
+      return { bytes: converted, extension: meta.extension, mimeType: meta.mimeType, target };
+    }
+    if (canPreserveOriginal) {
+      const result = await prepareOriginal(data);
+      if (result) return { bytes: result.bytes, extension: meta.extension, mimeType: meta.mimeType, target };
+      if (data.formMode) throw Error('원본 양식 보존을 확인할 수 없습니다.');
+    }
     const hfOpts = {
       headerText: data.headerText,
       footerText: data.footerText,

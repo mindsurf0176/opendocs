@@ -1,3 +1,6 @@
+import { serializeNative } from './nativeXml';
+import { importProjection } from './nativeProjection';
+import {fitCandidates,fitSegments} from './fitRich';
 import type { AgentPatchOp } from '../agent/engine';
 import type { RichBaselineSnapshot, RichDocumentModel } from '../types/document';
 import {
@@ -9,6 +12,7 @@ import {
 } from './inPlaceXml';
 
 export interface RichInPlacePatchResult {
+  fitNote?: string;
   bytes: Uint8Array;
   log: string[];
   ops?: AgentPatchOp[];
@@ -443,9 +447,21 @@ export async function patchRichDocumentInPlace(
 ): Promise<RichInPlacePatchResult | null> {
   if (!current.originalBytes) return null;
 
+  if (current.native && current.originalFormat === targetFormat) {
+    if (current.native.unsupported) return null;
+    if (current.native.projection === current.html) {
+      return serializeNative(current, baseline, current.native, targetFormat);
+    }
+    // Older callers can still submit the HTML model. Never mix that path with pending commands.
+    let adapted;
+    try { adapted = importProjection(current); } catch { return null; }
+    if (adapted) return serializeNative(current,baseline,adapted,targetFormat);
+    if (current.native.commands.length || current.formMode) return null;
+  }
   const plan = buildRichInPlacePlan(current, baseline);
   if (plan) {
     if (!hasPlanChanges(plan)) {
+      if (current.native && current.html !== baseline.html) return null;
       return { bytes: current.originalBytes, log: ['in-place rich: no changes'], plan };
     }
     if (current.originalFormat === targetFormat) {
@@ -457,6 +473,7 @@ export async function patchRichDocumentInPlace(
     }
   }
 
+  if (current.native) return null;
   // Fallback to legacy text-only op patcher when wrapper XML isn't block-aligned
   if (current.originalFormat !== targetFormat) return null;
   const ops = buildRichInPlaceOps(current, baseline);
@@ -471,4 +488,86 @@ export async function patchRichDocumentInPlace(
   if (result.log.some((line) => line.includes('0 hit(s)'))) return null;
 
   return { bytes: result.bytes, log: result.log, ops };
+}
+
+/** One path for original-layout preview, autosave, explicit save and validation. */
+export async function prepareOriginal(model: RichDocumentModel, baseline = model.originalBaseline):Promise<RichInPlacePatchResult|null> {
+  const {originalFormat: format,originalBytes} = model;
+  if (!originalBytes || !baseline) return null;
+  const locked = model.formMode || model.layoutLocked;
+  const headerChanged = model.headerText !== baseline.headerText || model.footerText !== baseline.footerText;
+  if (!model.native && !headerChanged && model.html===baseline.html) return {bytes:originalBytes,log:[]};
+  if (locked && headerChanged) throw Error('원본 고정 중에는 머리글과 바닥글을 바꿀 수 없습니다.');
+  if (locked && model.native?.unsupported) throw Error('원본 고정 중에는 문서 구조를 바꿀 수 없습니다. 실행 취소해 주세요.');
+  if (locked && model.native?.projection!==model.html && !model.native?.unsupported) {
+    const native = model.native && importProjection(model);
+    if (!native) throw Error('원본에 적용할 수 없는 편집입니다. 구조를 바꾸려면 원본 고정을 해제하세요.');
+    model={...model,native};
+  }
+  const {native}=model;
+  if (locked && native?.commands.some(c=>c.op==='split_paragraph'||c.op==='join_paragraph')) {
+    throw Error('원본 고정 중에는 문단 수를 바꿀 수 없습니다.');
+  }
+  const serialize = async (input:RichDocumentModel) => {
+    if (format==='hwp') {
+      if (!headerChanged && !input.native?.commands.length && input.html===baseline.html) return {bytes:originalBytes,log:[]};
+      if (!input.native || input.native.unsupported || input.native.projection!==input.html || headerChanged) return null;
+      return (await import('./nativeHwp')).serializeNativeHwp(input);
+    }
+    return patchRichDocumentInPlace(input,baseline,format);
+  };
+  const result = await serialize(model);
+  if (!locked || !result || !native?.commands.length) return result;
+  const {verifyFormLayout}=await import('../platform/formLayout');
+  const changed = new Set(native.commands.map(c=>c.target));
+  if (model.formMode && native.paragraphs.some(p=>changed.has(p.id) && !p.cell)) throw Error('양식 작성 중에는 표의 칸만 바꿀 수 있습니다.');
+  const verify = (bytes:Uint8Array)=>verifyFormLayout(format,originalBytes,bytes,native.paragraphs,changed);
+  const minimumLines = new Map<string, number>();
+  const issue = await verifyFormLayout(format,originalBytes,result.bytes,native.paragraphs,changed,minimumLines);
+  if (!issue) return result;
+  if (format === 'docx' && minimumLines.size && issue.includes('다른 내용이나 표 위치') &&
+      native.commands.every(c => c.op === 'replace_range')) {
+    const adjusted = await serializeNative(model, baseline, native, format, minimumLines);
+    if (adjusted && !(await verify(adjusted.bytes))) {
+      const note = '편집한 문단의 최소 줄 높이를 원래 높이에 맞췄습니다.';
+      return {...adjusted,fitNote:note,log:[...adjusted.log,note]};
+    }
+  }
+  if (!/확인할 수 없|비교하지 못|불러오|지원하지 않/.test(issue)) {
+    const segments = fitSegments(model);
+    for (const attempt of fitCandidates(native,segments)) {
+      const adjusted = await serialize({...model,native:attempt.native});
+      if (!adjusted || await verify(adjusted.bytes)) continue;
+      // Restore the original type style in other edited fields wherever possible.
+      // Verify whole groups together so a single overflow in a long form needs
+      // only a logarithmic number of additional renders.
+      let best = adjusted;
+      let kept = segments;
+      const restore = async (targets:string[]):Promise<void> => {
+        if (!targets.length) return;
+        const group = new Set(targets);
+        const subset = kept.filter(s=>!group.has(s.target));
+        if (subset.length) {
+          const candidate = Array.from(fitCandidates(native,subset)).find(c=>c.fraction===attempt.fraction);
+          if (candidate) {
+            const rendered = await serialize({...model,native:candidate.native});
+            if (rendered && !(await verify(rendered.bytes))) {
+              kept = subset;
+              best = rendered;
+              return;
+            }
+          }
+        }
+        if (targets.length>1) {
+          const mid=Math.ceil(targets.length/2);
+          await restore(targets.slice(0,mid));
+          await restore(targets.slice(mid));
+        }
+      };
+      const targets = Array.from(new Set(segments.map(s=>s.target)));
+      if (targets.length>1) await restore(targets);
+      return {...best,fitNote:attempt.note,log:[...best.log,attempt.note]};
+    }
+  }
+  throw Error(issue);
 }

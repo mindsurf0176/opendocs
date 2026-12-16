@@ -24,7 +24,27 @@ OpenDocs exposes three agent-native surfaces backed by the exact same offline fo
 
 ## Declarative Patch Operations (`AgentPatchOp`)
 
-### Rich Documents (DOCX, HWPX, HWP -> HWPX)
+### Rich Documents (DOCX, HWPX, HWP)
+
+For an existing form, start with `inspect`. Copy `summary.revision` and the exact `target` of an unlocked entry in `summary.anchors`. The preview can be truncated. Read the block to confirm the text. An empty paragraph accepts an insertion with `start = end = 0` and `expectedText = ""`.
+
+For a paragraph containing `성명 홍길동 (서명)`, a batch can replace only the name and underline the replacement. Substitute the revision and address returned by the actual file.
+
+```json
+[
+  {"op":"replace_range","revision":"REV","target":"word/document.xml#0.0","start":3,"end":6,"expectedText":"홍길동","text":"김민수"},
+  {"op":"format_range","revision":"REV","target":"word/document.xml#0.0","start":3,"end":6,"expectedText":"김민수","style":{"underline":true}}
+]
+```
+
+Offsets are zero-based UTF-16 code units. The end is exclusive. Use the same inspected revision throughout a batch and count each range against the preceding operations’ result. A revision mismatch, locked paragraph, invalid boundary or unexpected source text rejects the request. Inspect again after a successful edit. The optional style keys are `bold`, `italic`, `strike`, `underline`, `highlight` (yellow), `color` (#RRGGBB) and `fontSize` (points). Use `false` to clear a flag or `null` to clear an explicit color or size.
+
+Use `edit --dry-run` and review `patchMode`, `diff`, and `validation` first. A formatting-only difference has a location like `block:0:format`. A source XML patch preserves untouched package parts. For an unsupported edit, choose a distinct `--out` path for a rebuilt copy. Supported HWP 5 files save in their original binary format with `patchMode: "native-hwp"`. Use `convert` to export HWPX. Before editing older HWP files, confirm that inspection reports editable anchors.
+
+The app, CLI and MCP lock existing layouts by default. Check `summary.layoutLocked`. The editor verifies changes against the original and fits new text where supported. Read the log for adjustments. Use `--unlock-layout` or `unlockLayout: true` to allow reflow. Overwrite protection for rebuilds still applies. For external verification see [Office and Hancom PDF checks](layout-qa.md).
+
+Existing operations remain available.
+
 - `{ "op": "replace_text", "find": "old", "replace": "new", "all": true }`
 - `{ "op": "set_block", "blockIndex": 1, "markdown": "**Updated** paragraph" }`
 - `{ "op": "insert_block", "afterIndex": 2, "markdown": "## New Section" }`
@@ -35,12 +55,21 @@ OpenDocs exposes three agent-native surfaces backed by the exact same offline fo
 - `{ "op": "set_footer", "text": "2026 OpenDocs" }`
 
 ### Spreadsheets (XLSX, CSV, XLS -> XLSX)
+
+For an existing XLSX cell, guard its raw value, including any leading formula `=`. Omit `style` for a source patch. Use the top-left address of a merged cell.
+
+- `{"op":"set_cell","sheet":"월별 예산","cell":"B2","expectedValue":"4","value":"5"}`
 - `{ "op": "set_cell", "sheet": "월별 예산", "cell": "B2", "value": "5", "style": { "bold": true } }`
 - `{ "op": "set_range", "start": "A6", "values": [["신규항목", "2", "50000", "=B6*C6"]] }`
 - `{ "op": "merge_cells", "range": "A1:D1" }`
 - `{ "op": "add_sheet", "name": "요약" }`
 
 ### Presentations (PPTX)
+
+Use the displayed slide number (one-based) and `shapeId` from inspection. A range checks the selected substring. Omitting it checks the entire text. Table row and column indices start at zero.
+
+- `{"op":"set_slide_element","slide":1,"shapeId":"7","range":{"start":3,"end":6},"expectedText":"홍길동","text":"김민수"}`
+- `{"op":"set_slide_table_cell","slide":2,"shapeId":"11","row":1,"col":0,"expectedText":"미정","text":"확정"}`
 - `{ "op": "replace_text", "slide": 1, "find": "초안", "replace": "최종안" }`
 - `{ "op": "set_slide_element", "slide": 1, "elementIndex": 1, "text": "새 제목", "fontSize": 34 }`
 - `{ "op": "add_slide", "title": "결론", "body": "• 항목 1\n• 항목 2", "notes": "마무리 멘트" }`
@@ -49,6 +78,10 @@ OpenDocs exposes three agent-native surfaces backed by the exact same offline fo
 - `{ "op": "delete_slide", "slide": 3 }`
 
 ### PDF
+
+Read `summary.editable` and `summary.revision`. Use the exact target and current value. A checked state uses the string `"true"` or `"false"`, a fill takes `#RRGGBB`, and a text field takes one line. The output reports `native-pdf` for direct edits. Unsupported encodings and scanned pages do not expose editable text. Annotation commands add a layer and leave the underlying text searchable.
+
+- `{"op":"pdf_edit_original","target":"p1/6/0","revision":"REV","expectedValue":"Pending","value":"Done"}`
 - `{ "op": "pdf_add_text", "page": 1, "x": 0.1, "y": 0.2, "text": "승인 완료", "color": "#DC2626" }`
 - `{ "op": "pdf_add_whiteout", "page": 1, "x": 0.1, "y": 0.3, "w": 0.3, "h": 0.04, "text": "수정값" }`
 - `{ "op": "pdf_add_highlight", "page": 1, "x": 0.1, "y": 0.25, "w": 0.4, "h": 0.03 }`

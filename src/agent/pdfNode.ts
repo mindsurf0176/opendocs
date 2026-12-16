@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import { pdfResources } from '../platform/pdfResources';
 import { access, readFile } from 'node:fs/promises';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 
@@ -55,7 +57,7 @@ export async function extractPdfPagesText(bytes: Uint8Array): Promise<PdfExtract
   const loadingTask = pdfjsLib.getDocument({
     data: new Uint8Array(bytes),
     useSystemFonts: true,
-    isEvalSupported: false,
+    ...pdfResources(createRequire(import.meta.url).resolve('pdfjs-dist/package.json').replace(/package\.json$/, '')),
     disableFontFace: true,
     verbosity: 0,
   });

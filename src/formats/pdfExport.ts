@@ -1,5 +1,5 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
-import fontkit from '@pdf-lib/fontkit';
+import { pdfFontkit } from './pdfFontkit';
 import type { SlideElement } from '../types/document';
 
 export interface StructuredPdfTable {
@@ -208,7 +208,7 @@ async function renderViaPdfLibFont(
   let font: PDFFont;
   let isWinAnsiOnly = false;
   if (fontBytes) {
-    outDoc.registerFontkit(fontkit);
+    outDoc.registerFontkit(pdfFontkit);
     font = await outDoc.embedFont(fontBytes, { subset: true });
   } else {
     font = await outDoc.embedFont(StandardFonts.Helvetica);

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePinchZoom } from '../hooks/usePinchZoom';
+import { pdfResources } from '../platform/pdfResources';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument } from 'pdf-lib';
@@ -27,6 +28,8 @@ import {
   Upload,
 } from 'lucide-react';
 import type { PdfModel, PdfPageItem } from '../types/document';
+import { PdfOriginalEditor } from './pdf/PdfOriginalEditor';
+import { originalPdfBytes } from '../formats/pdfOriginal';
 import { serializePdf, splitPdfBytes } from '../formats/pdf';
 import { saveBytesToDisk } from '../platform/fileSystem';
 import { parseOrderedPageNumbers } from '../platform/printPageRange';
@@ -36,6 +39,7 @@ import { FindBar } from '../components/FindBar';
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 
 interface PdfEditorProps {
+  requestAdvancedTools: () => boolean;
   docId: string;
   docName?: string;
   model: PdfModel;
@@ -50,6 +54,7 @@ const ANNOT_COLORS = ['#DC2626', '#1D4ED8', '#059669', '#FACC15', '#18181B'];
 const SIG_INK_COLORS = ['#18181B', '#1D4ED8', '#DC2626'];
 
 export function PdfEditor({
+  requestAdvancedTools,
   docId,
   docName,
   model,
@@ -58,6 +63,8 @@ export function PdfEditor({
   onFindOpenChange,
 }: PdfEditorProps) {
   const history = useUndoHistory(model, onChange, docId);
+  const [editingOriginal,setEditingOriginal] = useState(false);
+  const [renderError,setRenderError] = useState('');
   const [pdfDoc, setPdfDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
   const [activePageId, setActivePageId] = useState<string>(model.pages[0]?.id ?? '');
   const [tool, setTool] = useState<PdfTool>('select');
@@ -66,6 +73,10 @@ export function PdfEditor({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [pageTexts, setPageTexts] = useState<Record<string, string>>({});
+  const rememberText = useCallback((pageId: string, fullText: string) => {
+    setPageTexts(prev => prev[pageId] === fullText ? prev : { ...prev, [pageId]: fullText });
+  }, []);
+  const pendingPreview = useRef<{ model: PdfModel; bytes: Uint8Array } | null>(null);
   const [selectedAnnotId, setSelectedAnnotId] = useState<string | null>(null);
   const [signatureModalOpen, setSignatureModalOpen] = useState(false);
   const [sigTab, setSigTab] = useState<'draw' | 'upload'>('draw');
@@ -93,17 +104,28 @@ export function PdfEditor({
 
   useEffect(() => {
     let cancelled = false;
-    const task = pdfjsLib.getDocument({ data: new Uint8Array(model.sourceBytes) });
-    task.promise
-      .then((loaded) => {
-        if (!cancelled) setPdfDoc(loaded);
-      })
-      .catch(() => {});
+    let task: ReturnType<typeof pdfjsLib.getDocument> | undefined;
+    setRenderError('');
+    setPdfDoc(null);
+    setPageTexts({});
+    // Only the next preview of this exact model can use the validated bytes.
+    // Undo, save and export must still resolve their own version of the PDF.
+    const preview = pendingPreview.current;
+    pendingPreview.current = null;
+    const source = preview?.model === model ? Promise.resolve(preview.bytes) : originalPdfBytes(model);
+    void source.then(async bytes => {
+      if (cancelled) return;
+      task = pdfjsLib.getDocument({ data: Uint8Array.from(bytes), ...pdfResources() });
+      const loaded = await task.promise;
+      if (!cancelled) setPdfDoc(loaded);
+    }).catch(e => {
+      if (!cancelled) setRenderError(e instanceof Error ? e.message : 'PDF를 표시할 수 없습니다.');
+    });
     return () => {
       cancelled = true;
-      task.destroy().catch(() => {});
+      task?.destroy().catch(() => {});
     };
-  }, [model.sourceBytes]);
+  }, [model.sourceBytes, model.replacements, model.layoutLocked]);
 
   useEffect(() => {
     if (!model.pages.some((p) => p.id === activePageId) && model.pages[0]) {
@@ -153,6 +175,7 @@ export function PdfEditor({
   }, [selectedAnnotId, signatureModalOpen, extractModalOpen, model, history]);
 
   const insertSignatureAnnotation = (dataUrl: string) => {
+    if (!requestAdvancedTools()) return;
     const targetPage = model.pages[activeIdx]?.id ?? model.pages[0]?.id;
     if (!targetPage) return;
     const id = `annot-sig-${Date.now().toString(36)}`;
@@ -189,6 +212,7 @@ export function PdfEditor({
   };
 
   const handleExtractPages = async () => {
+    if (!requestAdvancedTools()) return;
     try {
       setExtractBusy(true);
       setExtractError(null);
@@ -319,6 +343,10 @@ export function PdfEditor({
           <Redo2 className="w-4 h-4" />
         </button>
 
+        <button type="button" className="toolbar-btn shrink-0" data-testid="pdf-original-edit"
+          aria-pressed={editingOriginal} onClick={()=>setEditingOriginal(!editingOriginal)}>
+          원본 편집
+        </button>
         <div className="toolbar-divider" />
 
         <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--surface-muted)] p-0.5 shrink-0">
@@ -399,6 +427,7 @@ export function PdfEditor({
           type="button"
           data-testid="pdf-signature-btn"
           onClick={() => {
+            if (!requestAdvancedTools()) return;
             setSigHasStroke(false);
             setSigUploadedUrl(null);
             setSignatureModalOpen(true);
@@ -412,16 +441,16 @@ export function PdfEditor({
 
         <div className="toolbar-divider" />
 
-        <button type="button" onClick={rotateActivePage} className="toolbar-icon-btn" title="90° 회전">
+        <button type="button" disabled={!!model.layoutLocked} onClick={rotateActivePage} className="toolbar-icon-btn" title="90° 회전">
           <RotateCw className="w-4 h-4" />
         </button>
-        <button type="button" onClick={insertBlankPage} className="toolbar-btn" title="빈 페이지 삽입">
+        <button type="button" disabled={!!model.layoutLocked} onClick={insertBlankPage} className="toolbar-btn" title="빈 페이지 삽입">
           <FilePlus2 className="w-3.5 h-3.5" />
           <span className="hidden lg:inline">빈 페이지</span>
         </button>
         <button
           type="button"
-          onClick={() => mergeInputRef.current?.click()}
+          disabled={!!model.layoutLocked} onClick={() => mergeInputRef.current?.click()}
           className="toolbar-btn"
           title="다른 PDF 병합"
         >
@@ -432,6 +461,7 @@ export function PdfEditor({
           type="button"
           data-testid="pdf-extract-btn"
           onClick={() => {
+            if (!requestAdvancedTools()) return;
             setExtractSpec(String(activeIdx + 1));
             setExtractError(null);
             setExtractModalOpen(true);
@@ -452,7 +482,7 @@ export function PdfEditor({
         <button
           type="button"
           onClick={deleteActivePage}
-          disabled={model.pages.length <= 1}
+          disabled={model.layoutLocked || model.pages.length <= 1}
           className="toolbar-icon-btn text-rose-600 disabled:opacity-35"
           title="현재 페이지 삭제"
         >
@@ -492,6 +522,13 @@ export function PdfEditor({
         </div>
       </div>
 
+      {editingOriginal && (
+        <PdfOriginalEditor key={activePageId} model={model} index={activeIdx} onApply={(next, bytes) => {
+          pendingPreview.current = { model: next, bytes };
+          history.push(next);
+        }} />
+      )}
+      {renderError && <div role="alert" className="text-rose-600 text-xs px-3 py-1">{renderError}</div>}
       {/* Body: Page List + Viewer */}
       <div className="flex-1 min-h-0 flex flex-col-reverse md:flex-row overflow-hidden bg-[var(--canvas)]">
         {/* Page Manager Sidebar */}
@@ -521,7 +558,7 @@ export function PdfEditor({
                     <span className="hidden md:inline-flex items-center gap-0.5 shrink-0">
                       <button
                         type="button"
-                        disabled={idx === 0}
+                        disabled={model.layoutLocked || idx === 0}
                         onClick={(e) => {
                           e.stopPropagation();
                           moveActivePage(-1);
@@ -533,7 +570,7 @@ export function PdfEditor({
                       </button>
                       <button
                         type="button"
-                        disabled={idx === model.pages.length - 1}
+                        disabled={model.layoutLocked || idx === model.pages.length - 1}
                         onClick={(e) => {
                           e.stopPropagation();
                           moveActivePage(1);
@@ -606,11 +643,7 @@ export function PdfEditor({
                   });
                   if (selectedAnnotId === id) setSelectedAnnotId(null);
                 }}
-                onTextExtracted={(pageId, fullText) =>
-                  setPageTexts((prev) =>
-                    prev[pageId] === fullText ? prev : { ...prev, [pageId]: fullText },
-                  )
-                }
+                onTextExtracted={rememberText}
               />
             </div>
           ))}

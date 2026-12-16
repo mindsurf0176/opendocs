@@ -144,20 +144,21 @@ class PlayBillingBridge(
 
   @JavascriptInterface
   fun checkEntitlement(callbackId: String, productId: String) {
-    val fallback = JSONObject().put("unlocked", false)
-    withConnectedClient(callbackId, fallback) {
-      checkInAppPurchases(productId) { unlocked, _ ->
-        resolveJs(callbackId, JSONObject().put("unlocked", unlocked))
+    withConnectedClient(callbackId, JSONObject()) {
+      checkInAppPurchases(productId) { unlocked, error ->
+        val out = JSONObject()
+        if (error == null) out.put("unlocked", unlocked) else out.put("message", error)
+        resolveJs(callbackId, out)
       }
     }
   }
 
   @JavascriptInterface
   fun restorePurchases(callbackId: String, productId: String) {
-    val fallback = JSONObject().put("unlocked", false)
-    withConnectedClient(callbackId, fallback) {
+    withConnectedClient(callbackId, JSONObject()) {
       checkInAppPurchases(productId) { unlocked, errMsg ->
-        val out = JSONObject().put("unlocked", unlocked)
+        val out = JSONObject()
+        if (errMsg == null) out.put("unlocked", unlocked)
         if (!unlocked) {
           out.put("message", errMsg ?: "복원할 Google Play Pro 구매 내역이 없습니다.")
         }

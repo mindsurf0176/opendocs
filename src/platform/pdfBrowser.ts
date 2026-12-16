@@ -1,6 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { OfficeLayout, PrintTextRun } from './officeLayout';
+import { pdfResources } from './pdfResources';
 import { selectPrintPageIndices } from './printPageRange';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
@@ -11,7 +12,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
 export async function extractPdfPagesTextBrowser(
   bytes: Uint8Array,
 ): Promise<Array<{ page: number; text: string }>> {
-  const loading = pdfjsLib.getDocument({ data: new Uint8Array(bytes) });
+  const loading = pdfjsLib.getDocument({ data: new Uint8Array(bytes), ...pdfResources() });
   const pdfDoc = await loading.promise;
   const pages: Array<{ page: number; text: string }> = [];
   try {
@@ -34,7 +35,7 @@ export async function extractPdfPagesTextBrowser(
 /** Load authored PDF page geometry, including crop boxes and rotation. */
 export async function loadPdfPrintLayout(bytes: Uint8Array, signal?: AbortSignal, pageRange?: string): Promise<OfficeLayout> {
   signal?.throwIfAborted();
-  const loading = pdfjsLib.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false });
+  const loading = pdfjsLib.getDocument({ data: new Uint8Array(bytes), ...pdfResources() });
   const abort = () => { void loading.destroy().catch(() => {}); };
   signal?.addEventListener('abort', abort, { once: true });
   const destroy = () => {
@@ -48,6 +49,8 @@ export async function loadPdfPrintLayout(bytes: Uint8Array, signal?: AbortSignal
       signal?.throwIfAborted();
       const page = await pdf.getPage(index + 1);
       const viewport = page.getViewport({ scale: 1 });
+      if (![viewport.width, viewport.height].every(n => Number.isFinite(n) && n > 0))
+        throw Error('PDF의 용지 크기를 확인할 수 없습니다.');
       sizes.set(index, { widthPt: viewport.width, heightPt: viewport.height });
     }
     return {

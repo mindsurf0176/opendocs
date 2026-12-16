@@ -17,6 +17,8 @@ export default defineConfig({
         ...builtinModules,
         ...builtinModules.map((m) => `node:${m}`),
         'jsdom',
+        '@rhwp/core',
+        '@silurus/ooxml/node',
         'exceljs',
         'docx',
         'pptxgenjs',

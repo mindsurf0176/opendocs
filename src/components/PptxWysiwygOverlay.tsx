@@ -1,8 +1,10 @@
+import { useDocumentFonts } from '../hooks/useDocumentFonts';
 import { useEffect, useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { PresentationModel } from '../types/document';
-import { parsePptx } from '../formats/pptx';
+import { parsePptx, patchPresentationModel } from '../formats/pptx';
+import { drawingText, recordSlideText, shapeIdOf, slidePathsInOrder } from '../formats/pptxAnchors';
 import { loadOfficeLayout } from '../platform/officeLayout';
 import { useElementSize } from '../hooks/useElementSize';
 
@@ -18,6 +20,7 @@ export interface PptxEditTarget {
   key: string;
   slidePath: string;
   elementId: string;
+  shapeId: string;
   shapeIndex?: number;
   tableIndex?: number;
   row?: number;
@@ -33,12 +36,6 @@ export interface PptxEditTarget {
   italic: boolean;
   align: 'left' | 'center' | 'right';
   padding: [number, number, number, number];
-}
-
-function bodyText(body: Element): string {
-  return descendants(body, 'p').map((p) => Array.from(p.children).map((run) =>
-    run.localName === 'br' ? '\n' : descendants(run, 't').map((t) => t.textContent ?? '').join(''),
-  ).join('')).join('\n');
 }
 
 async function ancestors(zip: JSZip, path: string): Promise<Document[]> {
@@ -64,7 +61,7 @@ async function ancestors(zip: JSZip, path: string): Promise<Document[]> {
 }
 
 // Work in original EMUs, including group transforms, rather than the simplified
-// model's clamped bounds. The XML ordinal is the stable edit address.
+// model's clamped bounds. Match the original shape with the scoped cNvPr ID.
 function bounds(shape: Element, width: number, height: number) {
   const transform = descendants(shape, 'xfrm')[0];
   let x = number(child(transform, 'off'), 'x');
@@ -91,15 +88,19 @@ export async function mapPptxEditTargets(bytes: Uint8Array, model: PresentationM
   const size = descendants(presentation, 'sldSz')[0];
   const width = number(size, 'cx', 9144000);
   const height = number(size, 'cy', 5143500);
-  const paths = Object.keys(zip.files).filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path))
-    .sort((a, b) => Number(a.match(/slide(\d+)/)![1]) - Number(b.match(/slide(\d+)/)![1]));
-  // Parse with the same engine as the editor to account for skipped empty shapes.
-  const baseline = await parsePptx(bytes);
+  const paths = await slidePathsInOrder(zip, presentation);
+  const baseline = model.originalSlides ?? (await parsePptx(bytes)).slides;
   return Promise.all(paths.map(async (slidePath, slideIndex) => {
     const doc = new DOMParser().parseFromString(await zip.file(slidePath)!.async('string'), 'application/xml');
     const inherited = await ancestors(zip, slidePath);
-    const modelShapes = baseline.slides[slideIndex].elements.filter((el) => el.type === 'text' || el.type === 'shape');
-    const modelTables = baseline.slides[slideIndex].elements.filter((el) => el.type === 'table');
+    const slide = baseline[slideIndex];
+    if (slide?.sourcePath !== slidePath) throw new Error('슬라이드 주소가 변경되었습니다.');
+    const findShape = (owner: Element, table: boolean) => {
+      const shapeId = shapeIdOf(owner);
+      const matches = slide.elements.filter((el) => el.shapeId === shapeId &&
+        (table ? el.type === 'table' : el.type === 'text' || el.type === 'shape'));
+      return shapeId && matches.length === 1 ? matches[0] : undefined;
+    };
     const targets: PptxEditTarget[] = [];
     const make = (shape: Element, body: Element, elementId: string, key: string): PptxEditTarget => {
       const placeholder = descendants(shape, 'ph')[0];
@@ -115,9 +116,9 @@ export async function mapPptxEditTargets(bytes: Uint8Array, model: PresentationM
         ?? inheritedShapes.flatMap((sp) => descendants(sp, 'defRPr'))[0];
       const bodyPr = child(body, 'bodyPr');
       const align = descendants(body, 'pPr')[0]?.getAttribute('algn');
-      const modelEl = model.slides[slideIndex]?.elements.find((el) => el.id === elementId);
+      const modelEl = slide.elements.find((el) => el.id === elementId);
       return {
-        key, slidePath, elementId, ...bounds(geometry, width, height), text: bodyText(body), modelText: modelEl?.text ?? '',
+        key, slidePath, elementId, shapeId: shapeIdOf(shape)!, ...bounds(geometry, width, height), text: drawingText(body), modelText: modelEl?.text ?? '',
         fontSize: number(properties, 'sz', (modelEl?.fontSize ?? 18) * 100) / 100,
         fontFamily: descendants(body, 'latin')[0]?.getAttribute('typeface') ?? undefined,
         color: descendants(properties ?? body, 'srgbClr')[0]?.getAttribute('val')
@@ -128,25 +129,18 @@ export async function mapPptxEditTargets(bytes: Uint8Array, model: PresentationM
           number(bodyPr, 'bIns', 45720), number(bodyPr, 'lIns', 91440)].map((v) => v / 12700) as PptxEditTarget['padding'],
       };
     };
-    let modelShapeIndex = 0;
     descendants(doc, 'sp').forEach((shape, shapeIndex) => {
       const body = child(shape, 'txBody');
-      const spPr = child(shape, 'spPr');
-      const fill = child(spPr, 'solidFill');
-      const border = child(child(spPr, 'ln'), 'solidFill');
-      // Mirrors parsePptx's omission of shapes with no text, solid fill or border.
-      if (!bodyText(body ?? shape).trim() && !descendants(fill ?? document.createElement('i'), 'srgbClr').length &&
-        !descendants(border ?? document.createElement('i'), 'srgbClr').length) return;
-      const modelEl = modelShapes[modelShapeIndex++];
+      const modelEl = findShape(shape, false);
       if (!modelEl) return;
-      const target = make(shape, body ?? doc.createElementNS(DRAWING, 'a:txBody'), modelEl.id, `${slideIndex}:shape:${shapeIndex}`);
+      const target = make(shape, body ?? doc.createElementNS(DRAWING, 'a:txBody'), modelEl.id, `${slidePath}:shape:${modelEl.shapeId}`);
       target.shapeIndex = shapeIndex;
       if (target.w > 0 && target.h > 0) targets.push(target);
     });
     descendants(doc, 'tbl').forEach((table, tableIndex) => {
       let frame = table.parentElement;
       while (frame && frame.localName !== 'graphicFrame') frame = frame.parentElement;
-      const modelEl = modelTables[tableIndex];
+      const modelEl = frame && findShape(frame, true);
       if (!frame || !modelEl) return;
       const rect = bounds(frame, width, height);
       const columns = descendants(table, 'gridCol').map((col) => number(col, 'w'));
@@ -160,8 +154,8 @@ export async function mapPptxEditTargets(bytes: Uint8Array, model: PresentationM
           const cellW = columns.slice(col, col + number(cell, 'gridSpan', 1)).reduce((a, b) => a + b, 0);
           const cellH = rows.slice(rowIndex, rowIndex + number(cell, 'rowSpan', 1)).reduce((sum, r) => sum + number(r, 'h'), 0);
           const body = child(cell, 'txBody');
-          if (body && cell.getAttribute('hMerge') !== '1' && cell.getAttribute('vMerge') !== '1') {
-            targets.push({ ...make(frame, body, modelEl.id, `${slideIndex}:table:${tableIndex}:${rowIndex}:${col}`),
+          if (body && !['hMerge', 'vMerge'].some((attr) => /^(1|true)$/.test(cell.getAttribute(attr) ?? ''))) {
+            targets.push({ ...make(frame, body, modelEl.id, `${slidePath}:table:${modelEl.shapeId}:${rowIndex}:${col}`),
               tableIndex, row: rowIndex, col, modelText: modelEl.tableRows?.[rowIndex]?.[col] ?? '', x: rect.x + left / totalW * rect.w,
               y: rect.y + top / totalH * rect.h, w: cellW / totalW * rect.w, h: cellH / totalH * rect.h });
           }
@@ -176,71 +170,40 @@ export async function mapPptxEditTargets(bytes: Uint8Array, model: PresentationM
 
 /** Patch only addressed text bodies; all other ZIP parts remain byte-identical. */
 export async function patchPptxTargetText(bytes: Uint8Array, edits: { target: PptxEditTarget; text: string }[]): Promise<Uint8Array> {
-  const zip = await JSZip.loadAsync(bytes);
-  const documents = new Map<string, Document>();
-  for (const { target, text } of edits) {
-    let doc = documents.get(target.slidePath);
-    if (!doc) {
-      const file = zip.file(target.slidePath);
-      if (!file) throw new Error('원본 슬라이드를 찾을 수 없습니다.');
-      doc = new DOMParser().parseFromString(await file.async('string'), 'application/xml');
-      documents.set(target.slidePath, doc);
-    }
-    const owner = target.shapeIndex !== undefined ? descendants(doc, 'sp')[target.shapeIndex]
-      : descendants(descendants(doc, 'tbl')[target.tableIndex!], 'tr')[target.row!]?.children[target.col!];
-    if (!owner) throw new Error('원본 텍스트 영역을 찾을 수 없습니다.');
-    let body = child(owner, 'txBody');
-    if (!body) {
-      body = doc.createElementNS(owner.namespaceURI, `${owner.prefix ?? 'p'}:txBody`);
-      body.appendChild(doc.createElementNS(DRAWING, 'a:bodyPr'));
-      body.appendChild(doc.createElementNS(DRAWING, 'a:lstStyle'));
-      owner.appendChild(body);
-    }
-    const paragraphs = Array.from(body.children).filter((el) => el.localName === 'p');
-    const lines = text.replace(/\r\n?/g, '\n').split('\n');
-    lines.forEach((line, index) => {
-      let p = paragraphs[index];
-      if (!p) {
-        p = (paragraphs[paragraphs.length - 1]?.cloneNode(true) as Element | undefined) ?? doc.createElementNS(DRAWING, 'a:p');
-        body.appendChild(p);
-      }
-      // Retain run formatting where possible. New characters inherit the last run.
-      const runs = Array.from(p.children).filter((el) => el.localName === 'r' || el.localName === 'fld');
-      let offset = 0;
-      runs.forEach((run, runIndex) => {
-        const t = descendants(run, 't')[0];
-        if (!t) return;
-        const length = t.textContent?.length ?? 0;
-        t.textContent = runIndex === runs.length - 1 ? line.slice(offset) : line.slice(offset, offset + length);
-        t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
-        offset += length;
-      });
-      for (const br of Array.from(p.children).filter((el) => el.localName === 'br')) br.remove();
-      if (!runs.length) {
-        const run = doc.createElementNS(DRAWING, 'a:r');
-        const t = doc.createElementNS(DRAWING, 'a:t');
-        t.textContent = line; run.appendChild(t); p.appendChild(run);
-      }
-    });
-    paragraphs.slice(lines.length).forEach((p) => p.remove());
-  }
-  for (const [path, doc] of documents) zip.file(path, new XMLSerializer().serializeToString(doc));
-  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+  let next = await parsePptx(bytes);
+  for (const { target, text } of edits) next = updatePptxTargetModel(next, target, text);
+  const patched = await patchPresentationModel(next);
+  if (!patched) throw new Error('원본 텍스트 영역을 편집할 수 없습니다.');
+  return patched;
 }
 
 export function updatePptxTargetModel(model: PresentationModel, target: PptxEditTarget, text: string): PresentationModel {
-  return { ...model, slides: model.slides.map((slide) => ({ ...slide, elements: slide.elements.map((el) => {
-    if (el.id !== target.elementId) return el;
-    if (target.row === undefined || target.col === undefined) return { ...el, text };
-    return { ...el, tableRows: el.tableRows?.map((row, r) => row.map((cell, c) =>
-      r === target.row && c === target.col ? text : cell)) };
-  }) })) };
+  const slide = model.slides.find((s) => s.sourcePath === target.slidePath);
+  const element = slide?.elements.find((el) => el.id === target.elementId && el.shapeId === target.shapeId);
+  if (!slide || !element) throw new Error('원본 도형 주소가 일치하지 않습니다.');
+  const { row, col } = target;
+  const updated = { ...element };
+  const draft = { ...model, inPlaceLayoutPatched: false };
+  if (row === undefined || col === undefined) {
+    if (element.type !== 'text' && element.type !== 'shape') throw new Error('도형을 찾을 수 없습니다.');
+    if (element.text === text) return model;
+    updated.text = recordSlideText(draft, slide, element, { text });
+  } else {
+    if (element.tableRows?.[row]?.[col] === undefined) throw new Error('표 셀을 찾을 수 없습니다.');
+    if (element.tableRows[row][col] === text) return model;
+    const next = recordSlideText(draft, slide, element, { text, row, col });
+    updated.tableRows = element.tableRows.map((cells, r) => r === row
+      ? cells.map((value, c) => c === col ? next : value) : cells);
+  }
+  const nextSlide = { ...slide, elements: slide.elements.map((el) => el === element ? updated : el) };
+  return { ...draft, slides: model.slides.map((s) => s === slide ? nextSlide : s) };
 }
 
 export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSlide, onSwitchToEdit }: {
   model: PresentationModel; dirty?: boolean; onChange: (model: PresentationModel) => void;
   onSelectSlide?: (index: number) => void; onSwitchToEdit: () => void;
 }) {
+  const fonts = useDocumentFonts();
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const size = useElementSize(stage);
@@ -248,20 +211,15 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSli
   const [selected, setSelected] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState('');
+  const [targetError, setTargetError] = useState('');
   const [ready, setReady] = useState(false);
+  const [painting, setPainting] = useState(true);
   const hasPaintedRef = useRef(false);
   const composingRef = useRef(false);
   const [pageSize, setPageSize] = useState({ widthPt: 720, heightPt: 405 });
   const current = useRef(model);
   current.current = model;
-  const lastHandledSlidesRef = useRef(model.slides);
-  const change = useRef(onChange);
-  change.current = onChange;
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
-  const generation = useRef(0);
-  const pending = useRef(new Map<string, { target: PptxEditTarget; text: string }>());
-  const source = useRef(model.originalBytes!);
+  const [unavailable, setUnavailable] = useState(false);
   const [index, setIndex] = useState(() => Math.min(model.activeSlideIndex, Math.max(0, model.slides.length - 1)));
   const changeSlide = (nextIdx: number) => {
     setIndex(nextIdx);
@@ -281,65 +239,30 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSli
 
   useEffect(() => {
     let cancelled = false;
-    void mapPptxEditTargets(source.current, current.current).then(async (mapped) => {
-      if (cancelled) return;
-      lastHandledSlidesRef.current = current.current.slides;
-      setTargets(mapped);
-      if (!dirtyRef.current) return;
-      // Carry text changes made in the simplified editor into the original view.
-      for (const item of mapped.flat()) {
-        const el = current.current.slides.flatMap((slide) => slide.elements).find((el) => el.id === item.elementId);
-        const value = item.row !== undefined && item.col !== undefined
-          ? el?.tableRows?.[item.row]?.[item.col] : el?.text;
-        if (value !== undefined && value !== item.modelText) pending.current.set(item.key, { target: item, text: value });
-      }
-      if (!pending.current.size) return;
-      const revision = ++generation.current;
-      const bytes = await patchPptxTargetText(source.current, [...pending.current.values()]);
-      if (cancelled || generation.current !== revision) return;
-      const next = { ...current.current, originalBytes: bytes, inPlaceLayoutPatched: true };
-      current.current = next; change.current(next);
-    }).catch(() => { if (!cancelled) setError('원본 편집 영역을 읽지 못했습니다.'); });
-    return () => { cancelled = true; generation.current++; };
-  }, []);
-
-  // Re-sync originalBytes & canvas whenever external history undo/redo changes model.slides.
-  useEffect(() => {
-    if (!targets.length || model.slides === lastHandledSlidesRef.current) return;
-    lastHandledSlidesRef.current = model.slides;
-    const nextPending = new Map<string, { target: PptxEditTarget; text: string }>();
-    for (const item of targets.flat()) {
-      const el = model.slides.flatMap((slide) => slide.elements).find((el) => el.id === item.elementId);
-      const value = item.row !== undefined && item.col !== undefined
-        ? el?.tableRows?.[item.row]?.[item.col] : el?.text;
-      if (value !== undefined && value !== item.modelText) nextPending.set(item.key, { target: item, text: value });
-    }
-    pending.current = nextPending;
-    const revision = ++generation.current;
-    if (!nextPending.size) {
-      const synced = { ...current.current, originalBytes: source.current, inPlaceLayoutPatched: true };
-      current.current = synced; change.current(synced);
-      return;
-    }
-    void patchPptxTargetText(source.current, [...nextPending.values()]).then((bytes) => {
-      if (generation.current !== revision) return;
-      const synced = { ...current.current, originalBytes: bytes, inPlaceLayoutPatched: true };
-      current.current = synced; change.current(synced);
-    }).catch(() => { if (generation.current === revision) setError('원본 반영에 실패했습니다. 입력 내용은 편집 모델에 남아 있습니다.'); });
-  }, [model.slides, targets]);
+    void mapPptxEditTargets(model.originalBytes!, current.current).then((mapped) => {
+      if (!cancelled) { setTargets(mapped); setTargetError(''); }
+    }).catch(() => {
+      if (!cancelled) { setTargets([]); setTargetError('원본 편집 영역을 읽지 못했습니다.'); }
+    });
+    return () => { cancelled = true; };
+  }, [model.originalBytes]);
 
   useEffect(() => { setSelected(null); setEditing(false); setReady(false); hasPaintedRef.current = false; }, [index]);
 
   useEffect(() => {
     let cancelled = false;
+    setPainting(true);
     let opened: Awaited<ReturnType<typeof loadOfficeLayout>> | undefined;
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
           // The textarea paints the active text. Suppress that one body on the
           // backing canvas so overflowing original text cannot show through.
-          const bytes = renderTarget ? await patchPptxTargetText(model.originalBytes!, [{ target: renderTarget, text: '' }])
-            : model.originalBytes!;
+          const preview = renderTarget ? updatePptxTargetModel(model, renderTarget, '') : model;
+          const patched = dirty || renderTarget ? await patchPresentationModel(preview) : model.originalBytes;
+          if (cancelled) return;
+          setUnavailable(!patched);
+          const bytes = patched ?? model.originalBytes!;
           opened = await loadOfficeLayout('pptx', bytes);
           if (cancelled) return;
           setPageSize(opened.pageSize(index));
@@ -354,45 +277,41 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSli
           hasPaintedRef.current = true;
           setReady(true); setError('');
         } catch { if (!cancelled) setError('원본 슬라이드를 표시하지 못했습니다.'); }
-        finally { opened?.destroy(); opened = undefined; }
+        finally { opened?.destroy(); opened = undefined; if (!cancelled) setPainting(false); }
       })();
     }, 100);
     return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [model.originalBytes, index, width, renderTarget?.key]);
+  }, [model, dirty, index, width, renderTarget, fonts]);
 
   const edit = (item: PptxEditTarget, value: string) => {
-    const next = { ...updatePptxTargetModel(current.current, item, value), inPlaceLayoutPatched: false };
-    lastHandledSlidesRef.current = next.slides;
-    current.current = next; change.current(next);
-    pending.current.set(item.key, { target: item, text: value });
-    const revision = ++generation.current;
-    void patchPptxTargetText(source.current, [...pending.current.values()]).then((bytes) => {
-      if (generation.current !== revision) return;
-      lastHandledSlidesRef.current = current.current.slides;
-      const synced = { ...current.current, originalBytes: bytes, inPlaceLayoutPatched: true };
-      current.current = synced; change.current(synced);
-    }).catch(() => { if (generation.current === revision) setError('원본 반영에 실패했습니다. 입력 내용은 편집 모델에 남아 있습니다.'); });
+    const next = updatePptxTargetModel(current.current, item, value);
+    if (next === current.current) return;
+    current.current = next;
+    onChange(next);
   };
 
   return <div className="flex flex-col flex-1 min-h-0 bg-[var(--canvas)]" data-testid="pptx-layout-view">
     <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border)] text-xs text-[var(--text-secondary)]">
-      <span role="status">{error || (ready ? '텍스트를 눌러 선택하고 한 번 더 누르면 원본 위에서 편집합니다.' : '원본 슬라이드를 불러오는 중…')}</span>
+      <span role="status">{error || targetError || (ready ? '텍스트를 눌러 선택하고 한 번 더 누르면 원본 위에서 편집합니다.' : '원본 슬라이드를 불러오는 중…')}</span>
       <div role="group" aria-label="원본 슬라이드 이동" className="flex items-center gap-1">
         <button type="button" className="toolbar-icon-btn" aria-label="이전 슬라이드" disabled={index === 0}
           onClick={() => changeSlide(Math.max(0, index - 1))}><ChevronLeft className="w-4 h-4" /></button>
         <span className="tabular-nums">{index + 1} / {model.slides.length}</span>
         <button type="button" className="toolbar-icon-btn" aria-label="다음 슬라이드" disabled={index + 1 >= model.slides.length}
           onClick={() => changeSlide(Math.min(model.slides.length - 1, index + 1))}><ChevronRight className="w-4 h-4" /></button>
-        {error && <button type="button" className="toolbar-seg" onClick={onSwitchToEdit}>슬라이드 편집으로 이동</button>}
+        {(error || targetError) && <button type="button" className="toolbar-seg" onClick={onSwitchToEdit}>슬라이드 편집으로 이동</button>}
       </div>
     </div>
+    {unavailable && <div role="alert" className="px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+      이 변경은 원본 양식에 표시할 수 없어 마지막 저장본을 보여 드립니다. 구조 편집에서 내용을 확인해 주세요.
+    </div>}
     <div className="flex-1 min-h-0 p-4 sm:p-8">
-      <div ref={stage} className="h-full w-full grid place-items-center" aria-busy={!ready}>
+      <div ref={stage} className="h-full w-full grid place-items-center" aria-busy={painting}>
         <div className="relative bg-white shadow-md" style={{ width, height: width / ratio }}
           onClick={(event) => { if (event.target === event.currentTarget || event.target === canvas.current) { setSelected(null); setEditing(false); } }}>
-          <canvas ref={canvas} role="img" aria-label={`원본 슬라이드 ${index + 1}`} data-testid="pptx-layout-canvas"
+          <canvas ref={canvas} role="img" aria-busy={painting} aria-label={`원본 슬라이드 ${index + 1}`} data-testid="pptx-layout-canvas"
             style={{ width: '100%', height: '100%', visibility: (ready || hasPaintedRef.current) ? 'visible' : 'hidden' }} />
-          {(ready || hasPaintedRef.current) && targets[index]?.map((item) => <button key={item.key} type="button" data-testid="pptx-layout-target"
+          {!unavailable && (ready || hasPaintedRef.current) && targets[index]?.map((item) => <button key={item.key} type="button" data-testid="pptx-layout-target"
             aria-label={`${item.row === undefined ? '텍스트' : `표 ${item.row + 1}행 ${item.col! + 1}열`}: ${item.text || '빈 영역'}`}
             aria-pressed={selected === item.key} className="absolute bg-transparent focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
             style={{ left: `${item.x}%`, top: `${item.y}%`, width: `${item.w}%`, height: `${item.h}%`,
@@ -408,15 +327,7 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSli
             value={text} wrap="soft" spellCheck={false}
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={(event) => { composingRef.current = false; edit(target, event.currentTarget.value); }}
-            onChange={(event) => {
-              if (composingRef.current) {
-                const next = { ...updatePptxTargetModel(current.current, target, event.target.value), inPlaceLayoutPatched: false };
-                lastHandledSlidesRef.current = next.slides;
-                current.current = next; change.current(next);
-                return;
-              }
-              edit(target, event.target.value);
-            }}
+            onChange={(event) => edit(target, event.target.value)}
             onBlur={() => setEditing(false)} onKeyDown={(event) => {
               if (composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.stopPropagation();

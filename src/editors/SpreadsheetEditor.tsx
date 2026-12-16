@@ -92,8 +92,11 @@ export function SpreadsheetEditor({
   const layoutActive = layoutDocId === docId && Boolean(layoutBytes) && !findOpen;
   const history = useUndoHistory(
     model,
-    (next) => onChange({ ...next, originalBytes: model.originalBytes,
-      originalBaseline: model.originalBaseline, preservedFeatures: model.preservedFeatures }),
+    (next) => {
+      const updated = { ...next, layoutLocked: model.layoutLocked, originalBytes: model.originalBytes,
+        originalBaseline: model.originalBaseline, preservedFeatures: model.preservedFeatures };
+      if (!model.layoutLocked || inspectXlsxSaveStrategy(updated).mode === 'in-place-xml') onChange(updated);
+    },
     docId,
     true,
   );
@@ -231,7 +234,7 @@ export function SpreadsheetEditor({
   const updateSheet = (updater: (s: typeof sheet) => typeof sheet, recordHistory = true) => {
     const nextSheets = model.sheets.map((s, idx) => (idx === sheetIdx ? updater(s) : s));
     const nextModel = { ...model, sheets: nextSheets };
-    if (recordHistory) history.push(nextModel);
+    if (recordHistory || model.layoutLocked) history.push(nextModel);
     else onChange(nextModel);
   };
 
@@ -401,12 +404,13 @@ export function SpreadsheetEditor({
           if (r + 1 > maxR) maxR = r + 5;
           if (c + 1 > maxC) maxC = c + 2;
           const shiftedRaw = shiftFormulaRefs(item.raw, dRow, dCol);
-          if (!shiftedRaw && !item.style) {
+          const style = model.layoutLocked ? s.cells[cellKey(r, c)]?.style : item.style;
+          if (!shiftedRaw && !style) {
             delete nextCells[cellKey(r, c)];
           } else {
             nextCells[cellKey(r, c)] = {
               raw: shiftedRaw,
-              style: item.style ? { ...item.style } : undefined,
+              style: style ? { ...style } : undefined,
             };
           }
         }
@@ -467,7 +471,7 @@ export function SpreadsheetEditor({
                 : series[i] ?? '';
               nextCells[cellKey(destR, c)] = {
                 raw: nextRaw,
-                style: srcCell?.style ? { ...srcCell.style } : undefined,
+                style: model.layoutLocked ? s.cells[cellKey(destR, c)]?.style : srcCell?.style && { ...srcCell.style },
               };
             }
           }
@@ -492,7 +496,7 @@ export function SpreadsheetEditor({
                   : srcCell?.raw ?? '';
               nextCells[cellKey(destR, c)] = {
                 raw: nextRaw,
-                style: srcCell?.style ? { ...srcCell.style } : undefined,
+                style: model.layoutLocked ? s.cells[cellKey(destR, c)]?.style : srcCell?.style && { ...srcCell.style },
               };
             }
           }
@@ -521,7 +525,7 @@ export function SpreadsheetEditor({
                 : series[i] ?? '';
               nextCells[cellKey(r, destC)] = {
                 raw: nextRaw,
-                style: srcCell?.style ? { ...srcCell.style } : undefined,
+                style: model.layoutLocked ? s.cells[cellKey(r, destC)]?.style : srcCell?.style && { ...srcCell.style },
               };
             }
           }
@@ -535,7 +539,7 @@ export function SpreadsheetEditor({
                 : srcCell?.raw ?? '';
               nextCells[cellKey(r, destC)] = {
                 raw: nextRaw,
-                style: srcCell?.style ? { ...srcCell.style } : undefined,
+                style: model.layoutLocked ? s.cells[cellKey(r, destC)]?.style : srcCell?.style && { ...srcCell.style },
               };
             }
           }
@@ -652,6 +656,7 @@ export function SpreadsheetEditor({
 
   const startColResize = (e: React.PointerEvent, colIdx: number) => {
     e.stopPropagation();
+    if (model.layoutLocked) return;
     const origW = sheet.colWidths?.[colIdx] ?? 120;
     resizeRef.current = { col: colIdx, startX: e.clientX, origW };
     const onMove = (ev: PointerEvent) => {
@@ -830,11 +835,11 @@ export function SpreadsheetEditor({
             <Redo2 className="w-4 h-4" />
           </button>
 
-          {!saveStrategy.lossy && (
+          {saveStrategy.mode === 'in-place-xml' && (
             <>
               <div className="toolbar-divider" />
               <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium shrink-0">
-                원본 서식 유지
+                원본 양식 편집
               </span>
             </>
           )}
@@ -947,6 +952,12 @@ export function SpreadsheetEditor({
 
         <div className="toolbar-divider" />
 
+        {model.layoutLocked && (
+          <span role="status" className="text-xs text-[var(--text-secondary)]">
+            셀 서식이나 시트 구조를 바꾸려면 원본 고정을 해제하세요.
+          </span>
+        )}
+        <fieldset disabled={model.layoutLocked} className="contents disabled:hidden">
         <button
           type="button"
           onClick={() => toggleStyle({ bold: !selectedCell?.style?.bold })}
@@ -1159,6 +1170,7 @@ export function SpreadsheetEditor({
           <Plus className="w-3.5 h-3.5" />
           <span>열 +4</span>
         </button>
+        </fieldset>
 
         <div className="flex-1" />
 
@@ -1221,7 +1233,7 @@ export function SpreadsheetEditor({
       </div>
 
       {/* Format-loss warning banner for unsupported edits on formatted XLSX */}
-      {saveStrategy.lossy && (
+      {model.originalBytes && saveStrategy.mode === 'model-rebuild' && (
         <div
           role="alert"
           className="flex items-start gap-2 px-3 py-2 text-xs bg-amber-50 dark:bg-amber-950/40 border-b border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 shrink-0"
@@ -1229,9 +1241,10 @@ export function SpreadsheetEditor({
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
           <span>
             {saveStrategy.reason ? `${saveStrategy.reason} ` : ''}
-            재구성 저장 시 원본 XLSX의{' '}
-            <strong>{saveStrategy.preservedFeatures.join(', ')}</strong> 서식이 유실될 수 있어,
-            저장 시 원본 보호를 위해 <strong>다른 이름으로 저장</strong>으로 진행됩니다.
+            {saveStrategy.preservedFeatures.length > 0 && <>
+              <strong>{saveStrategy.preservedFeatures.join(', ')}</strong> 서식이 달라질 수 있습니다.{' '}
+            </>}
+            이 변경은 변환 사본으로 저장해 주세요.
           </span>
         </div>
       )}
@@ -1281,13 +1294,13 @@ export function SpreadsheetEditor({
                     }`}
                   >
                     {colIndexToLetter(c)}
-                    <span
+                    {!model.layoutLocked && <span
                       data-col-resize="true"
                       onPointerDown={(e) => startColResize(e, c)}
                       onClick={(e) => e.stopPropagation()}
                       className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-[var(--accent)]/60"
                       title="드래그해 열 너비 조절"
-                    />
+                    />}
                   </th>
                 );
               })}
@@ -1479,10 +1492,11 @@ export function SpreadsheetEditor({
                 setEditing(false);
               }}
               onDoubleClick={() => {
+                if (model.layoutLocked) return;
                 setRenamingSheetIdx(idx);
                 setRenameDraft(s.name);
               }}
-              title="클릭해 전환 · 더블클릭해 시트 이름 변경"
+              title={model.layoutLocked ? '시트 전환' : '클릭해 전환 · 더블클릭해 시트 이름 변경'}
               className={`px-3 py-1 rounded-md text-xs font-medium transition-colors shrink-0 ${
                 active
                   ? 'bg-[var(--surface)] text-[var(--accent)] border border-[var(--border)] shadow-2xs'
@@ -1496,7 +1510,8 @@ export function SpreadsheetEditor({
         <button
           type="button"
           onClick={addSheet}
-          className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface)]"
+          disabled={model.layoutLocked}
+          className="disabled:opacity-35 p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface)]"
           title="새 시트 추가"
           aria-label="새 시트 추가"
         >
@@ -1506,7 +1521,8 @@ export function SpreadsheetEditor({
           <button
             type="button"
             onClick={removeActiveSheet}
-            className="p-1.5 rounded-md text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+            disabled={model.layoutLocked}
+            className="disabled:opacity-35 p-1.5 rounded-md text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
             title="현재 시트 삭제"
             aria-label="현재 시트 삭제"
           >

@@ -1,4 +1,8 @@
 import JSZip from 'jszip';
+import type { AgentPatchOp } from '../agent/engine';
+import {
+  applyPptxEdits, drawingText, resolveSlideText, shapeIdOf, slideNotesBody, slidePathsInOrder, slideRelationships,
+} from './pptxAnchors';
 import PptxGenJS from 'pptxgenjs';
 import type { PresentationModel, SlideData, SlideElement } from '../types/document';
 import { inspectOfficePreservedFeatures } from './officeFeatures';
@@ -54,41 +58,16 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
   }
   const aspectRatio: '16:9' | '4:3' = slideCx / slideCy > 1.55 ? '16:9' : '4:3';
 
-  const slidePaths = Object.keys(zip.files)
-    .filter((p) => /^ppt\/slides\/slide\d+\.xml$/i.test(p))
-    .sort((a, b) => {
-      const na = Number(a.match(/slide(\d+)\.xml$/i)?.[1] ?? 0);
-      const nb = Number(b.match(/slide(\d+)\.xml$/i)?.[1] ?? 0);
-      return na - nb;
-    });
+  const slidePaths = await slidePathsInOrder(zip);
 
   const slides: SlideData[] = [];
 
   for (let idx = 0; idx < slidePaths.length; idx++) {
     const slidePath = slidePaths[idx];
-    const slideNum = slidePath.match(/slide(\d+)\.xml$/i)?.[1] ?? String(idx + 1);
     const slideXml = await zip.file(slidePath)!.async('string');
     const doc = new DOMParser().parseFromString(slideXml, 'application/xml');
 
-    // Load slide relationships for embedded images & notes
-    const relMap = new Map<string, string>();
-    const relsFile = zip.file(`ppt/slides/_rels/slide${slideNum}.xml.rels`);
-    if (relsFile) {
-      const relsXml = await relsFile.async('string');
-      const relDoc = new DOMParser().parseFromString(relsXml, 'application/xml');
-      for (const rel of getLocalElements(relDoc, 'Relationship')) {
-        const rId = rel.getAttribute('Id');
-        const target = rel.getAttribute('Target');
-        if (rId && target) {
-          const resolved = target.startsWith('../')
-            ? `ppt/${target.slice(3)}`
-            : target.startsWith('/')
-              ? target.slice(1)
-              : `ppt/slides/${target}`;
-          relMap.set(rId, resolved);
-        }
-      }
-    }
+    const { targets: relMap, notesPath } = await slideRelationships(zip, slidePath);
 
     // Background color
     let background = '#ffffff';
@@ -118,7 +97,7 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
 
       // Extract text
       const txBody = getLocalElements(sp, 'txBody')[0];
-      let text = '';
+      const text = txBody ? drawingText(txBody) : '';
       let fontSize = 18;
       let bold = false;
       let italic = false;
@@ -127,7 +106,6 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
 
       if (txBody) {
         const paras = getLocalElements(txBody, 'p');
-        const lines: string[] = [];
         for (const p of paras) {
           const pPr = getLocalElements(p, 'pPr')[0];
           const algn = pPr?.getAttribute('algn');
@@ -135,7 +113,6 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
           else if (algn === 'r') align = 'right';
 
           const runs = getLocalElements(p, 'r');
-          let lineText = '';
           for (const r of runs) {
             const rPr = getLocalElements(r, 'rPr')[0];
             if (rPr) {
@@ -146,12 +123,8 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
               const srgb = getLocalElements(rPr, 'srgbClr')[0];
               if (srgb?.getAttribute('val')) color = `#${srgb.getAttribute('val')}`;
             }
-            const tEl = getLocalElements(r, 't')[0];
-            if (tEl) lineText += tEl.textContent ?? '';
           }
-          lines.push(lineText);
         }
-        text = lines.join('\n').trim();
       }
 
       // Shape fill, border & geometry
@@ -178,7 +151,7 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
         else if (prst === 'roundRect') shapeKind = 'roundRect';
       }
 
-      if (!text && !fill && !borderColor) continue;
+      if (!txBody && !fill && !borderColor) continue;
 
       const hasExplicitShapeGeom =
         Boolean(fill) ||
@@ -188,6 +161,7 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
 
       elements.push({
         id: `s${idx + 1}-el-${elCounter++}`,
+        shapeId: shapeIdOf(sp),
         type: hasExplicitShapeGeom ? 'shape' : text ? 'text' : 'shape',
         x: clamp(x, 0, 95),
         y: clamp(y, 0, 95),
@@ -220,14 +194,13 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
 
       const tableRows: string[][] = getLocalElements(tbl, 'tr').map((tr) =>
         getLocalElements(tr, 'tc').map((tc) =>
-          getLocalElements(tc, 't')
-            .map((t) => t.textContent ?? '')
-            .join(''),
+          drawingText(getLocalElements(tc, 'txBody')[0] ?? tc),
         ),
       );
       if (tableRows.length > 0) {
         elements.push({
           id: `s${idx + 1}-tbl-${elCounter++}`,
+          shapeId: shapeIdOf(gf),
           type: 'table',
           x: clamp(x, 0, 90),
           y: clamp(y, 0, 90),
@@ -271,26 +244,16 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
 
     // Speaker notes (exclude slide-number fields <a:fld>)
     let notes = '';
-    const notesPath = Array.from(relMap.values()).find((p) => p.includes('notesSlides/'));
     if (notesPath && zip.file(notesPath)) {
       const notesXml = await zip.file(notesPath)!.async('string');
       const notesDoc = new DOMParser().parseFromString(notesXml, 'application/xml');
-      const tNodes = getLocalElements(notesDoc, 't').filter((t) => {
-        let cur: Element | null = t.parentElement;
-        while (cur) {
-          if (cur.localName === 'fld') return false;
-          cur = cur.parentElement;
-        }
-        return true;
-      });
-      notes = tNodes
-        .map((t) => t.textContent ?? '')
-        .join(' ')
-        .trim();
+      const body = slideNotesBody(notesDoc);
+      if (body) notes = drawingText(body);
     }
 
     slides.push({
       id: `slide-${idx + 1}`,
+      sourcePath: slidePath,
       background,
       elements,
       notes,
@@ -328,6 +291,8 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
     slides,
     activeSlideIndex: 0,
     originalBytes: originalCopy,
+    originalSlides: structuredClone(slides),
+    originalAspectRatio: aspectRatio,
     preservedFeatures,
   };
 }
@@ -341,9 +306,78 @@ function stripHash(hex?: string): string | undefined {
   return hex.replace('#', '').toUpperCase();
 }
 
-export async function serializePptx(model: PresentationModel): Promise<Uint8Array> {
-  if (model.inPlaceLayoutPatched && model.originalBytes) {
-    return model.originalBytes;
+/** Compare with the immutable source, including notes and tables. Never mark an unsupported
+ * operation as saved merely because a previous async preview finished. */
+export function planPresentationEdits(model: PresentationModel): AgentPatchOp[] | null {
+  const baseline = model.originalSlides;
+  if (!baseline || model.originalAspectRatio !== model.aspectRatio || baseline.length !== model.slides.length) return null;
+  const ops: AgentPatchOp[] = [];
+  for (const [i, current] of model.slides.entries()) {
+    const before = baseline[i];
+    const slide = i + 1;
+    if (current.id !== before.id || current.sourcePath !== before.sourcePath ||
+      current.background !== before.background || current.elements.length !== before.elements.length) return null;
+    if (current.notes !== before.notes) ops.push({ op: 'set_slide_notes', slide, notes: current.notes });
+    for (const [index, el] of current.elements.entries()) {
+      const source = before.elements[index];
+      const keys = new Set([...Object.keys(source), ...Object.keys(el)] as (keyof SlideElement)[]);
+      for (const key of keys) {
+        if (key !== 'text' && key !== 'tableRows' && source[key] !== el[key]) return null;
+      }
+      const appendEdits = (from: string, to: string, row?: number, col?: number) => {
+        const shapeId = el.shapeId;
+        const address = row !== undefined && col !== undefined
+          ? { op: 'set_slide_table_cell' as const, slide, shapeId, elementIndex: index, row, col }
+          : { op: 'set_slide_element' as const, slide, shapeId, elementIndex: index };
+        let text = from;
+        for (const edit of model.slideTextEdits ?? []) {
+          if (edit.sourcePath !== current.sourcePath || edit.shapeId !== shapeId ||
+            edit.row !== row || edit.col !== col) continue;
+          text = resolveSlideText(text, edit);
+          ops.push({ ...address, range: edit.range, expectedText: edit.expectedText, text: edit.text });
+        }
+        if (text !== to) ops.push({ ...address, expectedText: text, text: to });
+      };
+      if (el.text !== source.text) {
+        if (!el.shapeId || (el.type !== 'shape' && el.type !== 'text')) return null;
+        appendEdits(source.text ?? '', el.text ?? '');
+      }
+      if (source.tableRows?.length !== el.tableRows?.length) return null;
+      if (el.tableRows) {
+        for (const [row, cells] of el.tableRows.entries()) {
+          const previous = source.tableRows?.[row];
+          if (!previous || previous.length !== cells.length) return null;
+          for (const [col, text] of cells.entries()) {
+            if (text === previous[col]) continue;
+            if (!el.shapeId || el.type !== 'table') return null;
+            appendEdits(previous[col], text, row, col);
+          }
+        }
+      }
+    }
+  }
+  return ops;
+}
+
+export async function patchPresentationModel(model: PresentationModel): Promise<Uint8Array | null> {
+  const ops = planPresentationEdits(model);
+  if (!model.originalBytes || !model.originalSlides || !ops) return null;
+  return (await applyPptxEdits(model.originalBytes, model.originalSlides, ops))?.bytes ?? null;
+}
+
+export async function serializePptx(model: PresentationModel, options: { allowRebuild?: boolean; onFit?: (note: string) => void } = {}): Promise<Uint8Array> {
+  if (model.originalBytes) {
+    const patched = await patchPresentationModel(model);
+    if (patched) {
+      if (model.layoutLocked && !options.allowRebuild && patched !== model.originalBytes) {
+        const { fitOfficeLayout } = await import('../platform/sheetSlideLayout');
+        const saved = await fitOfficeLayout('pptx', model.originalBytes, patched);
+        if (saved.note) options.onFit?.(saved.note);
+        return saved.bytes;
+      }
+      return patched;
+    }
+    if (!options.allowRebuild) throw new Error('원본 PPTX에 반영할 수 없는 변경입니다. 변환 사본으로 저장해 주세요.');
   }
   const pptx = new PptxGenJS();
   pptx.layout = model.aspectRatio === '4:3' ? 'LAYOUT_4x3' : 'LAYOUT_16x9';

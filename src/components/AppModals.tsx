@@ -107,8 +107,7 @@ export function ProModal({
           </button>
         </div>
         <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-          OpenDocs는 광고와 추적 없이 완전 오프라인으로 동작합니다. 일회성 Pro 잠금 해제로
-          교차 포맷 변환, PDF 서명/페이지 추출, 일괄 도구를 영구 이용할 수 있습니다.
+          문서는 기기에서 편집합니다. Pro를 한 번 구매하면 다른 형식으로 변환하거나 PDF에 서명·도장을 넣고 원하는 페이지를 추출할 수 있습니다.
         </p>
         {product && !product.available && product.message && (
           <p className="text-[11px] text-[var(--text-secondary)] bg-[var(--surface-muted)] px-2.5 py-2 rounded border border-[var(--border)]">
@@ -123,8 +122,8 @@ export function ProModal({
               setPending(true);
               try {
                 const res = await restoreMobilePro();
-                onUpdateEntitlement(res.state);
-                if (res.message) onNotify(res.state.isUnlocked ? 'ok' : 'error', res.message);
+                if (!res.failed) onUpdateEntitlement(res.state);
+                if (res.message) onNotify(!res.failed && res.state.isUnlocked ? 'ok' : 'error', res.message);
               } finally {
                 setPending(false);
               }

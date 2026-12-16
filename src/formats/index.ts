@@ -13,7 +13,7 @@ import {
 } from './spreadsheet';
 import { parsePptx, serializePptx } from './pptx';
 import { createBlankPdfBytes, parsePdf, serializePdf } from './pdf';
-import { createRichBaseline, patchRichDocumentInPlace } from './richInPlaceDiff';
+import { createRichBaseline, prepareOriginal } from './richInPlaceDiff';
 
 export function makeDocId(): string {
   return `doc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -22,10 +22,11 @@ export function makeDocId(): string {
 export async function openDocumentFromBytes(
   name: string,
   bytes: Uint8Array,
-  options?: { id?: string; nativeHandle?: unknown; nativePath?: string; forceFormat?: DocumentFormat },
+  options?: { id?: string; nativeHandle?: unknown; nativePath?: string; forceFormat?: DocumentFormat; layoutLocked?: boolean },
 ): Promise<OpenDocument> {
   const format = options?.forceFormat ?? (await detectDocumentFormat(name, bytes));
   const id = options?.id ?? makeDocId();
+  const layoutLocked = options?.layoutLocked ?? true;
 
   if (
     format === 'markdown' ||
@@ -49,7 +50,7 @@ export async function openDocumentFromBytes(
 
   if (format === 'docx') {
     const parsed = await parseDocx(bytes);
-    const data = { ...parsed, originalBaseline: createRichBaseline(parsed) };
+    const data = { ...parsed, layoutLocked, originalBaseline: createRichBaseline(parsed) };
     return {
       id,
       name,
@@ -68,7 +69,7 @@ export async function openDocumentFromBytes(
 
   if (format === 'hwpx') {
     const parsed = await parseHwpx(bytes);
-    const data = { ...parsed, originalBaseline: createRichBaseline(parsed) };
+    const data = { ...parsed, layoutLocked, originalBaseline: createRichBaseline(parsed) };
     return {
       id,
       name,
@@ -86,14 +87,21 @@ export async function openDocumentFromBytes(
   }
 
   if (format === 'hwp') {
-    const parsed = parseLegacyHwp(bytes);
+    let parsed;
+    try {
+      const { parseNativeHwp } = await import('./nativeHwp');
+      parsed = await parseNativeHwp(bytes);
+    } catch {
+      parsed = parseLegacyHwp(bytes);
+      parsed.warnings = ['HWP 원본을 편집할 수 없어 읽기 전용으로 열었습니다.'];
+    }
     return {
       id,
       name,
       format,
       payload: {
         kind: 'rich',
-        data: { ...parsed, originalBaseline: createRichBaseline(parsed) },
+        data: { ...parsed, layoutLocked, originalBaseline: createRichBaseline(parsed) },
       },
       dirty: false,
       updatedAt: Date.now(),
@@ -108,7 +116,7 @@ export async function openDocumentFromBytes(
       id,
       name,
       format,
-      payload: { kind: 'spreadsheet', data: await parseXlsx(bytes) },
+      payload: { kind: 'spreadsheet', data: { ...await parseXlsx(bytes), layoutLocked } },
       dirty: false,
       updatedAt: Date.now(),
       fileSize: bytes.byteLength,
@@ -148,7 +156,7 @@ export async function openDocumentFromBytes(
   }
 
   if (format === 'pptx') {
-    const data = await parsePptx(bytes);
+    const data = { ...await parsePptx(bytes), layoutLocked };
     return {
       id,
       name,
@@ -170,7 +178,7 @@ export async function openDocumentFromBytes(
       id,
       name,
       format,
-      payload: { kind: 'pdf', data: await parsePdf(bytes) },
+      payload: { kind: 'pdf', data: { ...await parsePdf(bytes), layoutLocked } },
       dirty: false,
       updatedAt: Date.now(),
       fileSize: bytes.byteLength,
@@ -196,7 +204,7 @@ export async function openDocumentFromBytes(
 export async function serializeDocumentToBytes(
   doc: OpenDocument,
   targetFormat?: DocumentFormat,
-  options?: { unicodeFontBytes?: Uint8Array },
+  options?: { unicodeFontBytes?: Uint8Array; allowRebuild?: boolean; onFit?: (note:string)=>void },
 ): Promise<{ bytes: Uint8Array; actualFormat: DocumentFormat }> {
   const fmt = targetFormat ?? doc.format;
 
@@ -205,68 +213,45 @@ export async function serializeDocumentToBytes(
   }
 
   if (doc.payload.kind === 'rich') {
-    const canPreserveOriginal =
-      (fmt === 'hwpx' && doc.payload.data.originalFormat === 'hwpx') ||
-      (fmt === 'docx' && doc.payload.data.originalFormat === 'docx');
-    const hfOpts = {
-      headerText: doc.payload.data.headerText,
-      footerText: doc.payload.data.footerText,
-      originalBytes: canPreserveOriginal ? doc.payload.data.originalBytes : undefined,
-    };
-    if (fmt === 'hwpx' || fmt === 'hwp') {
-      if (canPreserveOriginal && doc.payload.data.originalBaseline) {
-        const patched = await patchRichDocumentInPlace(
-          doc.payload.data,
-          doc.payload.data.originalBaseline,
-          'hwpx',
-        );
-        if (patched) return { bytes: patched.bytes, actualFormat: 'hwpx' };
+    const data = doc.payload.data;
+    const format = fmt;
+    const original = data.originalBytes;
+    const same = format === data.originalFormat;
+    const hfOpts = {headerText:data.headerText, footerText:data.footerText};
+    if (same && original && data.originalBaseline) {
+      const patched = await prepareOriginal(data);
+      if (patched) {
+        if (patched.fitNote) options?.onFit?.(patched.fitNote);
+        return {bytes:patched.bytes, actualFormat:format};
       }
-      if (
-        doc.payload.data.originalFormat === 'hwp' &&
-        doc.payload.data.originalBytes &&
-        doc.payload.data.originalBaseline &&
-        typeof window !== 'undefined'
-      ) {
-        const { convertHwpToHwpxViaRhwp } = await import('../platform/rhwpRenderer');
-        const baseHwpx = await convertHwpToHwpxViaRhwp(doc.payload.data.originalBytes);
-        if (baseHwpx) {
-          const patched = await patchRichDocumentInPlace(
-            { ...doc.payload.data, originalFormat: 'hwpx', originalBytes: baseHwpx },
-            doc.payload.data.originalBaseline,
-            'hwpx',
-          );
-          if (patched) return { bytes: patched.bytes, actualFormat: 'hwpx' };
-          return { bytes: baseHwpx, actualFormat: 'hwpx' };
-        }
-      }
-      return { bytes: await serializeHwpx(doc.payload.data.html, hfOpts), actualFormat: 'hwpx' };
     }
+    if (format === 'hwp') {
+      throw Error('HWP 원본을 안전하게 수정할 수 없습니다. 변경을 취소하거나 별도로 내보내세요.');
+    }
+    if (same && data.originalBytes && (original || doc.dirty) && !options?.allowRebuild) {
+      throw new Error('이 편집은 원본 서식을 유지해 저장할 수 없습니다. 변환 사본으로 저장하세요.');
+    }
+    if (format === 'hwpx') return {bytes:await serializeHwpx(data.html, hfOpts), actualFormat:'hwpx'};
     if (fmt === 'markdown' || fmt === 'text') {
       const tmp = new DOMParser().parseFromString(doc.payload.data.html, 'text/html');
       const plain = tmp.body.textContent ?? '';
       return { bytes: new TextEncoder().encode(plain), actualFormat: fmt };
     }
-    if (canPreserveOriginal && doc.payload.data.originalBaseline) {
-      const patched = await patchRichDocumentInPlace(
-        doc.payload.data,
-        doc.payload.data.originalBaseline,
-        'docx',
-      );
-      if (patched) return { bytes: patched.bytes, actualFormat: 'docx' };
-    }
     return { bytes: await serializeDocx(doc.payload.data.html, hfOpts), actualFormat: 'docx' };
   }
 
   if (doc.payload.kind === 'spreadsheet') {
+    if (fmt === 'xls' && !options?.allowRebuild) {
+      throw Error('XLS·ODS는 원본 저장을 지원하지 않습니다. XLSX 변환 사본을 별도로 저장하세요.');
+    }
     if (fmt === 'csv') {
       return { bytes: serializeCsv(doc.payload.data), actualFormat: 'csv' };
     }
-    return { bytes: await serializeXlsx(doc.payload.data), actualFormat: 'xlsx' };
+    return { bytes: await serializeXlsx(doc.payload.data, {allowRebuild:options?.allowRebuild,onFit:options?.onFit}), actualFormat: 'xlsx' };
   }
 
   if (doc.payload.kind === 'presentation') {
-    return { bytes: await serializePptx(doc.payload.data), actualFormat: 'pptx' };
+    return { bytes: await serializePptx(doc.payload.data, {allowRebuild:options?.allowRebuild,onFit:options?.onFit}), actualFormat: 'pptx' };
   }
 
   if (doc.payload.kind === 'pdf') {
@@ -299,7 +284,7 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
 모든 종류의 문서를 **단일 워크스페이스**에서 열고 편집하기 위한 크로스플랫폼 문서 도구입니다.
 
 ## 지원 포맷
-- **문서**: DOCX, HWPX, HWP(읽기 → HWPX/DOCX 저장)
+- **문서**: DOCX, HWPX, HWP(원본 직접 편집)
 - **스프레드시트**: XLSX, XLS, CSV, TSV (수식 자동 계산)
 - **프레젠테이션**: PPTX 슬라이드 편집 및 발표 모드
 - **PDF**: 열람, 텍스트/하이라이트/펜 주석, 페이지 회전·재정렬·병합
@@ -310,7 +295,7 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
 - \`Cmd/Ctrl + O\`: 로컬 파일 열기
 `;
     const bytes = new TextEncoder().encode(content);
-    return openDocumentFromBytes('제품-기획안.md', bytes, { forceFormat: 'markdown' });
+    return openDocumentFromBytes('제품-기획안.md', bytes, { layoutLocked: false, forceFormat: 'markdown' });
   }
 
   if (kind === 'text') {
@@ -321,7 +306,7 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
 3. 모바일과 데스크톱에서 동일한 문서 경험 제공
 `;
     const bytes = new TextEncoder().encode(content);
-    return openDocumentFromBytes('회의-메모.txt', bytes, { forceFormat: 'text' });
+    return openDocumentFromBytes('회의-메모.txt', bytes, { layoutLocked: false, forceFormat: 'text' });
   }
 
   if (kind === 'csv') {
@@ -332,14 +317,14 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
 제주,OpenDocs Pro,31,620
 `;
     const bytes = new TextEncoder().encode(content);
-    return openDocumentFromBytes('지역별-판매현황.csv', bytes, { forceFormat: 'csv' });
+    return openDocumentFromBytes('지역별-판매현황.csv', bytes, { layoutLocked: false, forceFormat: 'csv' });
   }
 
   if (kind === 'json') {
     const content = JSON.stringify(
       {
         app: 'OpenDocs',
-        version: '0.1.1',
+        version: '0.2.0',
         platforms: ['web', 'macos', 'windows', 'linux', 'ios', 'android'],
         formats: ['md', 'txt', 'json', 'yaml', 'docx', 'hwpx', 'hwp', 'xlsx', 'csv', 'pptx', 'pdf'],
         offlineFirst: true,
@@ -348,7 +333,7 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
       2,
     );
     const bytes = new TextEncoder().encode(content);
-    return openDocumentFromBytes('opendocs-config.json', bytes, { forceFormat: 'json' });
+    return openDocumentFromBytes('opendocs-config.json', bytes, { layoutLocked: false, forceFormat: 'json' });
   }
 
   if (kind === 'docx') {
@@ -373,7 +358,7 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
       headerText: 'OpenDocs 내부 보고서',
       footerText: '2026 Q4 · 대외비',
     });
-    return openDocumentFromBytes('프로젝트-보고서.docx', bytes, { forceFormat: 'docx' });
+    return openDocumentFromBytes('프로젝트-보고서.docx', bytes, { layoutLocked: false, forceFormat: 'docx' });
   }
 
   if (kind === 'hwpx') {
@@ -396,7 +381,7 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
       headerText: '업무 협조 요청서 (HWPX)',
       footerText: 'OpenDocs 표준 문서',
     });
-    return openDocumentFromBytes('업무-협조-요청서.hwpx', bytes, { forceFormat: 'hwpx' });
+    return openDocumentFromBytes('업무-협조-요청서.hwpx', bytes, { layoutLocked: false, forceFormat: 'hwpx' });
   }
 
   if (kind === 'xlsx') {
@@ -447,7 +432,7 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
         },
       ],
     });
-    return openDocumentFromBytes('예산-관리표.xlsx', bytes, { forceFormat: 'xlsx' });
+    return openDocumentFromBytes('예산-관리표.xlsx', bytes, { layoutLocked: false, forceFormat: 'xlsx' });
   }
 
   if (kind === 'pptx') {
@@ -531,10 +516,10 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
         },
       ],
     });
-    return openDocumentFromBytes('제품-소개서.pptx', bytes, { forceFormat: 'pptx' });
+    return openDocumentFromBytes('제품-소개서.pptx', bytes, { layoutLocked: false, forceFormat: 'pptx' });
   }
 
   // pdf
   const pdfBytes = await createBlankPdfBytes('OpenDocs Sample PDF');
-  return openDocumentFromBytes('검토용-문서.pdf', pdfBytes, { forceFormat: 'pdf' });
+  return openDocumentFromBytes('검토용-문서.pdf', pdfBytes, { layoutLocked: false, forceFormat: 'pdf' });
 }

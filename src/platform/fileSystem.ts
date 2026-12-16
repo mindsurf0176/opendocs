@@ -13,6 +13,7 @@ interface FileSystemWritable {
 }
 
 interface BrowserFileHandle {
+  isSameEntry?(other: BrowserFileHandle): Promise<boolean>;
   name: string;
   getFile(): Promise<File>;
   createWritable(): Promise<FileSystemWritable>;
@@ -28,9 +29,36 @@ export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+// Tauri custom origins may lack Web Crypto. Both paths compute the digest locally.
+export async function fileSha256(input: ArrayBuffer | Uint8Array) {
+  const bytes = input instanceof Uint8Array ? Uint8Array.from(input) : new Uint8Array(input);
+  if (globalThis.crypto?.subtle) {
+    const data = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(data), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  if (!isTauriRuntime()) throw Error('이 환경에서는 파일의 해시를 확인할 수 없습니다.');
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('render_sha256', bytes);
+}
+
 export function isIosTauriRuntime(): boolean {
   return isTauriRuntime() && (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
     (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+}
+
+// A copied Inbox URL is never a write target. The native picker independently
+// asks for the actual file and checks its fingerprint under file coordination.
+export async function updateIosOriginal(name: string, original: Uint8Array, bytes: Uint8Array) {
+  if (!isIosTauriRuntime() || original.length > 64 * 1024 * 1024 || bytes.length > 64 * 1024 * 1024) {
+    throw Error('원본을 안전하게 교체할 수 없습니다. 사본으로 저장하세요.');
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  const headers = { 'x-opendocs-name': encodeURIComponent(name), 'x-opendocs-sha256': await fileSha256(original) };
+  const saved = await invoke<boolean>('update_ios_original', bytes, { headers })
+    .catch(error => { throw error instanceof Error ? error : Error(String(error)); });
+  if (saved === false) throw new DOMException('Save cancelled', 'AbortError');
+  if (saved !== true) throw Error('원본 저장 결과를 확인하지 못했습니다.');
+  return { savedName: name, handle: undefined, nativePath: undefined };
 }
 
 export function basenameFromPath(filePath: string): string {
@@ -45,7 +73,7 @@ export function basenameFromPath(filePath: string): string {
   return filePath.startsWith('content://') ? base.slice(base.lastIndexOf(':') + 1) || base : base;
 }
 
-export async function readNativeFilePath(filePath: string): Promise<OpenedLocalFile> {
+export async function readNativeFilePath(filePath: string, maxBytes?: number): Promise<OpenedLocalFile> {
   if (filePath.startsWith('content://')) {
     const { readFile } = await import('@tauri-apps/plugin-fs');
     const raw = await readFile(filePath);
@@ -56,7 +84,7 @@ export async function readNativeFilePath(filePath: string): Promise<OpenedLocalF
     };
   }
   const { invoke } = await import('@tauri-apps/api/core');
-  const raw = await invoke<ArrayBuffer | number[]>('read_local_file', { path: filePath });
+  const raw = await invoke<ArrayBuffer | number[]>('read_local_file', { path: filePath, maxBytes });
   return {
     name: basenameFromPath(filePath),
     bytes: new Uint8Array(raw instanceof ArrayBuffer ? raw : Array.from(raw)),
@@ -201,9 +229,18 @@ export async function saveBytesToDisk(
     handle?: unknown;
     nativePath?: string;
     forceSaveAs?: boolean;
+    protectedPath?: string;
+    protectedHandle?: unknown;
+    expectedBytes?: Uint8Array;
     mimeType?: string;
   },
 ): Promise<{ savedName: string; handle?: unknown; nativePath?: string }> {
+  const verifyOriginal = (current: Uint8Array) => {
+    const expected = options?.expectedBytes;
+    if (expected && (current.length !== expected.length || current.some((v,i)=>v !== expected[i]))) {
+      throw new DOMException('원본 파일이 변경되었습니다. 다시 열거나 다른 이름으로 저장하세요.', 'InvalidModificationError');
+    }
+  };
   // iOS exports a populated copy through Files, never a temporary import path.
   if (isIosTauriRuntime()) {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -231,6 +268,10 @@ export async function saveBytesToDisk(
       targetPath = chosen;
     }
 
+    if (options?.protectedPath && targetPath.normalize().toLowerCase() === options.protectedPath.normalize().toLowerCase()) {
+      throw Error('원본 파일과 다른 저장 위치를 선택하세요.');
+    }
+    if (options?.expectedBytes && options.nativePath === targetPath) verifyOriginal((await readNativeFilePath(targetPath)).bytes);
     if (targetPath.startsWith('content://')) {
       const { writeFile } = await import('@tauri-apps/plugin-fs');
       await writeFile(targetPath, new Uint8Array(bytes));
@@ -256,6 +297,7 @@ export async function saveBytesToDisk(
     !options?.forceSaveAs &&
     typeof existingHandle.createWritable === 'function'
   ) {
+    if (options?.expectedBytes) verifyOriginal(new Uint8Array(await (await existingHandle.getFile()).arrayBuffer()));
     try {
       const writable = await existingHandle.createWritable();
       await writable.write(new Uint8Array(bytes));
@@ -278,12 +320,19 @@ export async function saveBytesToDisk(
           },
         ],
       });
+      const protectedFile = options?.protectedHandle as BrowserFileHandle | undefined;
+      if (protectedFile && (handle === protectedFile || await handle.isSameEntry?.(protectedFile))) {
+        throw new DOMException('원본 파일과 다른 저장 위치를 선택하세요.', 'InvalidModificationError');
+      }
+      if (options?.expectedBytes && existingHandle && (handle === existingHandle || await handle.isSameEntry?.(existingHandle))) {
+        verifyOriginal(new Uint8Array(await (await handle.getFile()).arrayBuffer()));
+      }
       const writable = await handle.createWritable();
       await writable.write(new Uint8Array(bytes));
       await writable.close();
       return { savedName: handle.name, handle };
     } catch (err) {
-      if ((err as DOMException)?.name === 'AbortError') {
+      if (['AbortError','InvalidModificationError'].includes((err as DOMException)?.name)) {
         throw err;
       }
     }

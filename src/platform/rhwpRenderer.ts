@@ -1,4 +1,7 @@
 import type { OfficeLayout, PrintTextRun } from './officeLayout';
+import { hangulPrintFontCss, prepareHangulFonts } from './documentFonts';
+import { HangulSession } from './hangulSession';
+import { applyHwpxPaper } from './hwpxPaper';
 
 export interface HangulRenderedPage {
   pageIndex: number;
@@ -10,6 +13,8 @@ export interface HangulRenderedPage {
 }
 
 export interface HangulRenderCallbacks {
+  /** Retain the layout and hit testing until signal abort or session.dispose(). */
+  onSession?: (session: HangulSession) => void;
   onMetadata?: (pageCount: number, version: string) => void;
   onLikelyMissingFonts?: (fonts: string[]) => void;
   onPagesChunk?: (pages: HangulRenderedPage[], totalPages: number) => void;
@@ -68,6 +73,7 @@ export async function ensureRhwpReady(): Promise<RhwpRuntime> {
   if (rhwpReadyPromise) return rhwpReadyPromise;
 
   rhwpReadyPromise = (async () => {
+    if (import.meta.env.SSR || import.meta.env.MODE === 'test') return (await import('../agent/rhwpNode')).loadNodeRhwp();
     ensureMeasureTextWidth();
     const [rhwpMod, wasmUrlMod] = await Promise.all([
       import('@rhwp/core'),
@@ -157,43 +163,6 @@ function parsePageDimensions(infoJson: string): { width: number; height: number 
   }
 }
 
-// FontFaceSet.check() also returns true for unknown local families. Compare several
-// independent fallback stacks instead, and only report fonts we could not distinguish.
-function likelyMissingHangulFonts(doc: InstanceType<RhwpModule['HwpDocument']>): string[] {
-  const ctx = document.createElement('canvas').getContext('2d');
-  if (!ctx) return [];
-  const { requests, embeddedFamilies } = JSON.parse(doc.getDocumentFontSelectionPlan()) as {
-    requests: { source: string; primary: string[] }[]; embeddedFamilies: string[];
-  };
-  const embedded = new Set(embeddedFamilies.map((name) => name.toLowerCase()));
-  const present = new Map<string, boolean>();
-  const sample = '한글 글꼴 확인 가나다 읽기 Wwi1 01234';
-  const fallback = ['serif', 'sans-serif', 'monospace'];
-  const widths = fallback.map((family) => {
-    ctx.font = `48px ${family}`;
-    return ctx.measureText(sample).width;
-  });
-  const isPresent = (name: string) => {
-    if (embedded.has(name.toLowerCase())) return true;
-    if (!present.has(name)) {
-      const quoted = name.replace(/["\\\r\n]/g, '');
-      present.set(name, fallback.some((family, i) => {
-        ctx.font = `48px "${quoted}", ${family}`;
-        return Math.abs(ctx.measureText(sample).width - widths[i]) > 0.01;
-      }));
-    }
-    return present.get(name);
-  };
-  const missing = new Set<string>();
-  const checked = new Set<string>();
-  for (const { source, primary } of requests.slice(0, 256)) {
-    if (!source || checked.has(source) || fallback.includes(source.toLowerCase())) continue;
-    checked.add(source);
-    if (![source, ...primary].some(isPresent)) missing.add(source);
-  }
-  return [...missing];
-}
-
 function yieldToBrowserFrame(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -214,13 +183,15 @@ export async function renderHangulBytesProgressive(
   const seq = ++renderSeq;
   const doc = new HwpDocument(bytes);
   const pages: HangulRenderedPage[] = [];
+  let session: HangulSession | undefined;
 
   try {
+    await applyHwpxPaper(doc, bytes, callbacks?.signal);
+    const { missing } = await prepareHangulFonts(doc);
+    if (callbacks?.signal?.aborted) return { version: engineVersion, pageCount: 0, pages };
     const totalPages = Math.max(0, doc.pageCount());
     callbacks?.onMetadata?.(totalPages, engineVersion);
     if (callbacks?.onLikelyMissingFonts && !callbacks.signal?.aborted) {
-      let missing: string[] = [];
-      try { missing = likelyMissingHangulFonts(doc); } catch { /* Diagnostics must not block the preview. */ }
       callbacks.onLikelyMissingFonts(missing);
     }
 
@@ -229,12 +200,17 @@ export async function renderHangulBytesProgressive(
       return { version: engineVersion, pageCount: 0, pages };
     }
 
+    if (callbacks?.onSession && !callbacks.signal?.aborted) {
+      session = new HangulSession(doc, callbacks.signal);
+      callbacks.onSession(session);
+    }
+
     const INITIAL_SYNC_PAGES = 3;
     const CHUNK_SIZE = 4;
     let chunkStart = 0;
 
     while (chunkStart < totalPages) {
-      if (callbacks?.signal?.aborted) break;
+      if (callbacks?.signal?.aborted || session?.disposed) break;
 
       const limit = chunkStart === 0 ? INITIAL_SYNC_PAGES : CHUNK_SIZE;
       const chunkEnd = Math.min(totalPages, chunkStart + limit);
@@ -274,8 +250,11 @@ export async function renderHangulBytesProgressive(
       pageCount: totalPages,
       pages,
     };
+  } catch (error) {
+    session?.dispose();
+    throw error;
   } finally {
-    doc.free();
+    if (!session) doc.free();
   }
 }
 
@@ -286,7 +265,11 @@ export async function loadHangulPrintLayout(bytes: Uint8Array, signal?: AbortSig
   const doc = new HwpDocument(bytes);
   const seq = ++renderSeq;
   try {
+    await applyHwpxPaper(doc, bytes, signal);
+    const { used } = await prepareHangulFonts(doc);
+    signal?.throwIfAborted();
     const count = doc.pageCount();
+    const session = new HangulSession(doc);
     const pageSize = (index: number) => {
       const { width, height } = parsePageDimensions(doc.getPageInfo(index));
       // Rhwp reports 96-dpi CSS pixels, not PDF points.
@@ -299,6 +282,7 @@ export async function loadHangulPrintLayout(bytes: Uint8Array, signal?: AbortSig
         const { widthPt, heightPt } = pageSize(index);
         return widthPt / heightPt;
       },
+      printFontCss: () => hangulPrintFontCss(used),
       svg: (index) => sanitizeAndScopeRhwpSvg(doc.renderPageSvg(index), `rhwp-print-${seq}-p${index}-`),
       textRuns(index): PrintTextRun[] {
         const { runs } = JSON.parse(doc.getPageTextLayout(index)) as {
@@ -312,7 +296,8 @@ export async function loadHangulPrintLayout(bytes: Uint8Array, signal?: AbortSig
         const { width: pageWidth } = parsePageDimensions(doc.getPageInfo(index));
         doc.renderPageToCanvas(index, canvas, width * dpr / pageWidth);
       },
-      destroy: () => doc.free(),
+      hangulRuns: (index) => session.pageRuns(index),
+      destroy: () => session.dispose(),
     };
   } catch (error) {
     doc.free();
@@ -320,7 +305,7 @@ export async function loadHangulPrintLayout(bytes: Uint8Array, signal?: AbortSig
   }
 }
 
-/** Converts legacy binary .hwp bytes to .hwpx in-browser via @rhwp/core so layout edits can patch XML cleanly. */
+/** Explicit HWPX export only. Editing and saving a binary HWP bypass this converter. */
 export async function convertHwpToHwpxViaRhwp(hwpBytes: Uint8Array): Promise<Uint8Array | null> {
   try {
     const { HwpDocument } = await ensureRhwpReady();

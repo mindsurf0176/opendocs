@@ -11,12 +11,12 @@ export interface OfficePrintPage {
 }
 
 async function createPrintFont(pdf: PDFDocument): Promise<PDFFont> {
-  const [{ default: fontkit }, { default: fontUrl }] = await Promise.all([
-    import('@pdf-lib/fontkit'), import('../assets/fonts/NotoSansKR-PrintText.woff?url'),
+  const [{ pdfFontkit }, { default: fontUrl }] = await Promise.all([
+    import('../formats/pdfFontkit'), import('../assets/fonts/NotoSansKR-PrintText.woff?url'),
   ]);
   const response = await fetch(fontUrl);
   if (!response.ok) throw new Error('Print text font unavailable');
-  pdf.registerFontkit(fontkit);
+  pdf.registerFontkit(pdfFontkit);
   return pdf.embedFont(await response.arrayBuffer(), { subset: true });
 }
 

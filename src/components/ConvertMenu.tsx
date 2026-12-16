@@ -48,7 +48,7 @@ export function ConvertMenu({ doc, disabled, onSelect }: ConvertMenuProps) {
         title="다른 문서 형식으로 변환"
       >
         <ArrowLeftRight className="w-3.5 h-3.5" />
-        <span className="hidden md:inline">변환</span>
+        <span className="sm:hidden md:inline">변환</span>
         <ChevronDown className="w-3 h-3 opacity-70" />
       </button>
 
@@ -57,7 +57,7 @@ export function ConvertMenu({ doc, disabled, onSelect }: ConvertMenuProps) {
           role="menu"
           data-testid="convert-menu-popover"
           aria-label="문서 변환 대상"
-          className="absolute right-0 mt-1.5 w-64 rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl py-1.5 z-50"
+          className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-64 max-w-[calc(100vw-3.5rem)] rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl py-1.5 z-50"
         >
           <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
             다른 형식으로 변환

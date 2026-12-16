@@ -1,5 +1,7 @@
-import { PDFDocument, StandardFonts, degrees, rgb, type PDFFont } from 'pdf-lib';
-import fontkit from '@pdf-lib/fontkit';
+import { PDFDocument, PDFName, PDFNumber, StandardFonts, concatTransformationMatrix, degrees,
+  popGraphicsState, pushGraphicsState, rgb, type PDFPage } from 'pdf-lib';
+import {inspectPdfOriginal,originalPdfBytes} from './pdfOriginal';
+import { embedUnicode } from './pdfUnicode';
 import type { PdfAnnotation, PdfModel, PdfPageItem } from '../types/document';
 
 export async function parsePdf(bytes: Uint8Array): Promise<PdfModel> {
@@ -13,6 +15,7 @@ export async function parsePdf(bytes: Uint8Array): Promise<PdfModel> {
 
   return {
     sourceBytes: new Uint8Array(bytes),
+    original: inspectPdfOriginal(pdfDoc,bytes),
     pages,
     annotations: [],
   };
@@ -101,22 +104,45 @@ async function renderUnicodeTextPng(
   };
 }
 
+// The UI stores normalized coordinates on the *visible*, rotated page. Draw
+// in that coordinate system, leaving existing streams and page boxes intact.
+function beginAnnotationLayer(page: PDFPage) {
+  const crop = page.getCropBox(), media = page.getMediaBox();
+  const x = Math.max(crop.x, media.x), y = Math.max(crop.y, media.y);
+  const right = Math.min(crop.x + crop.width, media.x + media.width);
+  const top = Math.min(crop.y + crop.height, media.y + media.height);
+  const rotation = (page.getRotation().angle % 360 + 360) % 360;
+  const unit = page.node.lookupMaybe(PDFName.of('UserUnit'), PDFNumber)?.asNumber() ?? 1;
+  if (!(right > x && top > y && unit > 0 && Number.isFinite(unit)) || rotation % 90)
+    throw Error('주석을 넣을 PDF의 표시 영역 또는 회전을 확인할 수 없습니다.');
+  const s = 1 / unit;
+  const matrix = rotation === 90 ? concatTransformationMatrix(0, s, -s, 0, right, y)
+    : rotation === 180 ? concatTransformationMatrix(-s, 0, 0, -s, right, top)
+    : rotation === 270 ? concatTransformationMatrix(0, -s, s, 0, x, top)
+    : concatTransformationMatrix(s, 0, 0, s, x, y);
+  page.pushOperators(pushGraphicsState(), matrix);
+  const [w, h] = [(right - x) * unit, (top - y) * unit];
+  return rotation % 180 ? { width: h, height: w } : { width: w, height: h };
+}
+
 export async function serializePdf(
   model: PdfModel,
   options?: { unicodeFontBytes?: Uint8Array },
 ): Promise<Uint8Array> {
-  const outDoc = await PDFDocument.create();
-  const baseSrc = await PDFDocument.load(model.sourceBytes, { ignoreEncryption: true });
+  const original = await originalPdfBytes(model, options?.unicodeFontBytes);
+  const baseSrc = await PDFDocument.load(original, { ignoreEncryption: true, updateMetadata:false });
+  const samePages=model.pages.length===baseSrc.getPageCount() &&
+    model.pages.every((p,i)=>p.sourceIndex===i&&!p.externalPdfBytes&&!p.rotation);
+  if (samePages && !model.annotations.length) return original;
+  if (model.original?.restricted) throw Error('암호화 또는 서명된 PDF의 원본 저장을 지원하지 않습니다.');
+  if (model.layoutLocked && !samePages) throw Error('원본 고정 중에는 PDF 쪽 수와 순서, 회전을 바꿀 수 없습니다.');
+  const outDoc = samePages ? baseSrc : await PDFDocument.create();
   const asciiFont = await outDoc.embedFont(StandardFonts.Helvetica);
 
-  let unicodeFont: PDFFont | null = null;
   const needsUnicode = model.annotations.some(
     (a) => a.text && !isWinAnsiSafe(a.text),
   );
-  if (needsUnicode && options?.unicodeFontBytes) {
-    outDoc.registerFontkit(fontkit);
-    unicodeFont = await outDoc.embedFont(options.unicodeFontBytes, { subset: true });
-  }
+  const unicodeFont = needsUnicode ? await embedUnicode(outDoc, options?.unicodeFontBytes) : undefined;
 
   const externalCache = new Map<Uint8Array, PDFDocument>();
 
@@ -126,12 +152,14 @@ export async function serializePdf(
     .filter((p) => p.sourceIndex !== -1 && !p.externalPdfBytes)
     .map((p) => p.sourceIndex);
   const batchedBasePages =
-    baseIndices.length > 0 ? await outDoc.copyPages(baseSrc, baseIndices) : [];
+    !samePages && baseIndices.length > 0 ? await outDoc.copyPages(baseSrc, baseIndices) : [];
   let baseCursor = 0;
 
   for (const pageItem of model.pages) {
     let page;
-    if (pageItem.sourceIndex === -1) {
+    if (samePages) {
+      page=outDoc.getPage(pageItem.sourceIndex);
+    } else if (pageItem.sourceIndex === -1) {
       page = outDoc.addPage([595.28, 841.89]);
     } else if (pageItem.externalPdfBytes) {
       let extDoc = externalCache.get(pageItem.externalPdfBytes);
@@ -150,8 +178,9 @@ export async function serializePdf(
       page.setRotation(degrees((existing + pageItem.rotation) % 360));
     }
 
-    const { width, height } = page.getSize();
     const pageAnnots: PdfAnnotation[] = model.annotations.filter((a) => a.pageId === pageItem.id);
+    if (!pageAnnots.length) continue;
+    const { width, height } = beginAnnotationLayer(page);
 
     for (const annot of pageAnnots) {
       const [r, g, b] = hexToRgbTuple(annot.color);
@@ -171,7 +200,7 @@ export async function serializePdf(
         });
         if (annot.text?.trim()) {
           const fontSize = annot.fontSize ?? 12;
-          const activeFont = isWinAnsiSafe(annot.text) ? asciiFont : unicodeFont;
+          const activeFont = isWinAnsiSafe(annot.text) ? asciiFont : unicodeFont?.(annot.text);
           if (activeFont) {
             page.drawText(annot.text, {
               x: x + 3,
@@ -182,15 +211,14 @@ export async function serializePdf(
             });
           } else {
             const rendered = await renderUnicodeTextPng(annot.text, fontSize, annot.color, false);
-            if (rendered) {
-              const pngImage = await outDoc.embedPng(rendered.pngBytes);
-              page.drawImage(pngImage, {
-                x: x + 2,
-                y: y + Math.max(0, h - rendered.heightPt),
-                width: Math.min(w, rendered.widthPt),
-                height: Math.min(h, rendered.heightPt),
-              });
-            }
+            if (!rendered) throw Error('PDF 덧쓰기 글꼴이 없어 저장할 수 없습니다.');
+            const pngImage = await outDoc.embedPng(rendered.pngBytes);
+            page.drawImage(pngImage, {
+              x: x + 2,
+              y: y + Math.max(0, h - rendered.heightPt),
+              width: Math.min(w, rendered.widthPt),
+              height: Math.min(h, rendered.heightPt),
+            });
           }
         }
       } else if (annot.type === 'highlight') {
@@ -233,7 +261,7 @@ export async function serializePdf(
         const fontSize = annot.fontSize ?? (annot.type === 'note' ? 11 : 14);
         const x = annot.x * width;
         const topY = height - annot.y * height;
-        const activeFont = isWinAnsiSafe(annot.text) ? asciiFont : unicodeFont;
+        const activeFont = isWinAnsiSafe(annot.text) ? asciiFont : unicodeFont?.(annot.text);
 
         if (activeFont) {
           if (annot.type === 'note') {
@@ -272,21 +300,21 @@ export async function serializePdf(
             annot.color,
             annot.type === 'note',
           );
-          if (rendered) {
-            const pngImage = await outDoc.embedPng(rendered.pngBytes);
-            page.drawImage(pngImage, {
-              x,
-              y: topY - rendered.heightPt,
-              width: rendered.widthPt,
-              height: rendered.heightPt,
-            });
-          }
+          if (!rendered) throw Error('PDF 주석 글꼴이 없어 저장할 수 없습니다.');
+          const pngImage = await outDoc.embedPng(rendered.pngBytes);
+          page.drawImage(pngImage, {
+            x,
+            y: topY - rendered.heightPt,
+            width: rendered.widthPt,
+            height: rendered.heightPt,
+          });
         }
       }
     }
+    page.pushOperators(popGraphicsState());
   }
 
-  return outDoc.save();
+  return outDoc.save({ updateFieldAppearances:false });
 }
 
 export async function mergePdfBytes(pdfByteList: Uint8Array[]): Promise<Uint8Array> {

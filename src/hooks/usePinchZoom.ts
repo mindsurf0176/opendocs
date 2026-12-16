@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 interface UsePinchZoomOptions {
   scrollerRef: React.RefObject<HTMLDivElement | null>;
   contentRef: React.RefObject<HTMLDivElement | null>;
+  enabled?: boolean;
   currentZoom: number;
   minZoom: number;
   maxZoom: number;
@@ -30,6 +31,7 @@ export function usePinchZoom({
   scrollerRef,
   contentRef,
   currentZoom,
+  enabled = true,
   minZoom,
   maxZoom,
   onCommitZoom,
@@ -41,7 +43,7 @@ export function usePinchZoom({
 
   useEffect(() => {
     const scroller = scrollerRef.current;
-    if (!scroller) return;
+    if (!enabled || !scroller) return;
 
     const getTouchMetrics = (t1: Touch, t2: Touch) => {
       const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
@@ -139,5 +141,5 @@ export function usePinchZoom({
       scroller.removeEventListener('touchend', finishPinch);
       scroller.removeEventListener('touchcancel', finishPinch);
     };
-  }, [scrollerRef, contentRef]);
+  }, [scrollerRef, contentRef, enabled]);
 }

@@ -1,3 +1,4 @@
+import { useDocumentFonts } from '../hooks/useDocumentFonts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useEditor, EditorContent, Extension, Mark, mergeAttributes } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
@@ -46,10 +47,9 @@ import {
   PanelTop,
 } from 'lucide-react';
 import type { DocumentFormat, RichDocumentModel } from '../types/document';
-import { serializeHwpx } from '../formats/hwpx';
-import { serializeDocx } from '../formats/docx';
-import { buildRichInPlacePlan, createRichBaseline, patchRichDocumentInPlace } from '../formats/richInPlaceDiff';
-import { convertHwpToHwpxViaRhwp } from '../platform/rhwpRenderer';
+import { prepareOriginal } from '../formats/richInPlaceDiff';
+import { sourceBinding, inputHTML, recordInput } from './sourceEditing';
+import { FormFields } from './FormFields';
 import { HangulLayoutView } from '../components/HangulLayoutView';
 import { OfficeLayoutView } from '../components/OfficeLayoutView';
 import { FindBar } from '../components/FindBar';
@@ -59,7 +59,7 @@ interface RichDocEditorProps {
   format: DocumentFormat;
   model: RichDocumentModel;
   dirty?: boolean;
-  protectOriginal?: boolean;
+  onFormModeChange: (enabled: boolean) => void;
   onChange: (next: RichDocumentModel) => void;
   onExportFormat: (target: 'docx' | 'hwpx') => void;
   findOpen: boolean;
@@ -72,6 +72,12 @@ const FontSizeTextStyle = TextStyle.extend({
   addAttributes() {
     return {
       ...this.parent?.(),
+      letterSpacing: {
+        default: null,
+        parseHTML: (el: HTMLElement) => el.style.letterSpacing || null,
+        renderHTML: (attrs: { letterSpacing?: string }) =>
+          attrs.letterSpacing ? { style: 'letter-spacing: '+attrs.letterSpacing } : {},
+      },
       fontSize: {
         default: null,
         parseHTML: (element: HTMLElement) => element.style.fontSize || null,
@@ -149,7 +155,7 @@ export function RichDocEditor({
   format,
   model,
   dirty,
-  protectOriginal,
+  onFormModeChange,
   onChange,
   onExportFormat,
   findOpen,
@@ -159,13 +165,19 @@ export function RichDocEditor({
   const lastDocIdRef = useRef(docId);
   const isHangul = format === 'hwpx' || format === 'hwp';
   const canViewDocxLayout = format === 'docx' && model.originalFormat === 'docx' && Boolean(model.originalBytes);
+  const fonts = useDocumentFonts();
   const prevViewDocIdRef = useRef(docId);
   const [viewMode, setViewMode] = useState<'layout' | 'edit'>(() =>
     (isHangul || canViewDocxLayout) && Boolean(model.originalBytes) ? 'layout' : 'edit',
   );
   const [editedPreviewBytes, setEditedPreviewBytes] = useState<Uint8Array | null>(null);
-  const previewBaseline = useRef({ docId, model });
+  const [verifiedPreview, setVerifiedPreview] = useState<RichDocumentModel>();
   const [previewError, setPreviewError] = useState('');
+  const [blocked, setBlocked] = useState('');
+  const [fitNote, setFitNote] = useState('');
+  const fixed = model.layoutLocked || model.formMode;
+  const readOnly = format === 'hwp' && !model.native;
+  useEffect(() => {setBlocked(''); setFitNote('');},[docId, fixed]);
   const [hangulPageTexts, setHangulPageTexts] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
@@ -178,36 +190,18 @@ export function RichDocEditor({
   const isDocxLayoutActive = canViewDocxLayout && viewMode === 'layout' && !findOpen;
   const isLayoutActive = isHangulLayoutActive || isDocxLayoutActive;
   const ignoredLayoutTexts = useMemo(() => [model.headerText ?? '', model.footerText ?? ''], [model.headerText, model.footerText]);
-  const hwpHwpxCacheRef = useRef<{ docId: string; source: Uint8Array; hwpxBytes: Uint8Array } | null>(null);
-  const canSaveInPlace = useMemo(
-    () =>
-      Boolean(
-        model.originalBytes &&
-          model.originalBaseline &&
-          ((format === 'docx' && model.originalFormat === 'docx') ||
-            ((format === 'hwpx' || format === 'hwp') &&
-              (model.originalFormat === 'hwpx' || model.originalFormat === 'hwp'))) &&
-          buildRichInPlacePlan(model, model.originalBaseline) !== null,
-      ),
-    [
-      model.html,
-      model.headerText,
-      model.footerText,
-      model.originalBytes,
-      model.originalBaseline,
-      model.originalFormat,
-      format,
-    ],
-  );
-
+  const canSaveInPlace = !!model.native && !model.native.unsupported && (!dirty || verifiedPreview === model);
+  const canFill = !!model.native?.paragraphs.some(p => p.cell && !p.locked);
   const latestModelRef = useRef(model);
   latestModelRef.current = model;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
+  const initialContent = useMemo(()=>inputHTML(latestModelRef.current),[docId]);
   const editor = useEditor({
     extensions: [
       StarterKit,
+      sourceBinding(()=>latestModelRef.current, setBlocked),
       Underline,
       FontSizeTextStyle,
       LineHeightExtension,
@@ -222,14 +216,18 @@ export function RichDocEditor({
       ResizableImage.configure({ inline: false, allowBase64: true }),
       Placeholder.configure({ placeholder: '문서 내용을 입력하세요…' }),
     ],
-    content: model.html,
-    onUpdate: ({ editor: ed }) => {
-      onChangeRef.current({
-        ...latestModelRef.current,
-        html: ed.getHTML(),
-      });
+    content: initialContent,
+    editable: !readOnly,
+    parseOptions:{preserveWhitespace:true},
+    onUpdate: ({ editor: ed, transaction }) => {
+      if (transaction.before.eq(ed.state.doc)) return;
+      setBlocked(''); setFitNote('');
+      const next = recordInput(latestModelRef.current, ed, transaction);
+      latestModelRef.current = next;
+      if (next.native?.unsupported) setViewMode('edit');
+      onChangeRef.current(next);
     },
-  });
+  }, [docId]);
 
   useEffect(() => {
     if (prevViewDocIdRef.current !== docId) {
@@ -247,45 +245,41 @@ export function RichDocEditor({
 
   useEffect(() => {
     if (!editor) return;
-    if (lastDocIdRef.current !== docId) {
-      lastDocIdRef.current = docId;
-      editor.commands.setContent(model.html, false);
-      return;
+    const tabChange = lastDocIdRef.current !== docId;
+    lastDocIdRef.current = docId;
+    if (tabChange || model.html !== editor.getHTML()) {
+      editor.chain().setMeta('addToHistory',false).setContent(inputHTML(model),false,{preserveWhitespace:true}).run();
+    } else if (!dirty && model.native) {
+      let i = 0;
+      const tr = editor.state.tr;
+      editor.state.doc.descendants((node,pos)=>{
+        if (!node.isTextblock) return;
+        const p = model.native!.paragraphs[i++];
+        if (p && p.id !== node.attrs.sourceId && p.text === node.textContent) {
+          tr.setNodeMarkup(pos,undefined,{...node.attrs,sourceId:p.id});
+        }
+      });
+      if (tr.docChanged) editor.view.dispatch(tr.setMeta('preventUpdate',true).setMeta('addToHistory',false));
     }
-    if (model.html !== editor.getHTML()) {
-      editor.commands.setContent(model.html, false);
-    }
-  }, [docId, editor, model.html, viewMode]);
+  }, [docId, editor, model.html, dirty, model.native?.baseRevision]);
 
   useEffect(() => {
-    if (previewBaseline.current.docId !== docId) previewBaseline.current = { docId, model };
-    if (!isLayoutActive) return;
+    if (!isLayoutActive && !fixed) return;
+    setVerifiedPreview(undefined);
     if (!dirty && model.originalBytes) {
-      // Compare edits against the editor's normalized HTML, while patching the untouched source ZIP.
-      previewBaseline.current = { docId, model: { ...model, html: editor?.getHTML() ?? model.html } };
       setEditedPreviewBytes(null);
+      setPreviewError('');
       return;
     }
     let cancelled = false;
     const render = () => {
       void (async () => {
-        let baseOverride: Uint8Array | undefined;
-        if (model.originalFormat === 'hwp' && model.originalBytes) {
-          const cached = hwpHwpxCacheRef.current;
-          if (cached && cached.docId === docId && cached.source === model.originalBytes) {
-            baseOverride = cached.hwpxBytes;
-          } else {
-            const converted = await convertHwpToHwpxViaRhwp(model.originalBytes);
-            if (cancelled) return;
-            if (converted) {
-              hwpHwpxCacheRef.current = { docId, source: model.originalBytes, hwpxBytes: converted };
-              baseOverride = converted;
-            }
-          }
-        }
-        const bytes = await serializeLiveLayout(model, previewBaseline.current.model, baseOverride);
+        const checked = await prepareOriginal(model);
         if (cancelled) return;
-        setEditedPreviewBytes(bytes);
+        if (!checked) throw Error('원본에 적용할 수 없는 편집입니다. 변경을 취소하세요.');
+        setFitNote(checked.fitNote ?? '');
+        setEditedPreviewBytes(checked.bytes);
+        setVerifiedPreview(model);
         setPreviewError('');
       })().catch((error: unknown) => {
         if (!cancelled) setPreviewError(error instanceof Error ? error.message : '편집 양식 생성 실패');
@@ -299,7 +293,7 @@ export function RichDocEditor({
       window.clearTimeout(timer);
       window.removeEventListener('opendocs:flush-layout', flush);
     };
-  }, [docId, isLayoutActive, dirty, model, editor]);
+  }, [docId, isLayoutActive, dirty, model, editor, fonts]);
 
   const handleImagePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -481,6 +475,19 @@ export function RichDocEditor({
       />
       {/* Formatting Ribbon */}
       <div onMouseDown={(event) => { if (isLayoutActive && (event.target as HTMLElement).closest('button')) event.preventDefault(); }} className="editor-subbar flex items-center gap-1 px-2.5 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
+        {canFill && (
+          <button type="button" data-testid="form-mode" aria-pressed={!!model.formMode}
+            className={`toolbar-btn shrink-0 ${model.formMode ? 'active' : ''}`}
+            disabled={!model.formMode && (!!model.native?.unsupported || !!dirty)}
+            title={dirty && !model.formMode ? '저장 후 양식 작성을 시작하세요.' : '표의 칸만 수정하고 배치 보존 확인'}
+            onClick={() => {
+              setHfOpen(false); setLinkPopoverOpen(false); onFindOpenChange(false);
+              setViewMode('layout'); onFormModeChange(!model.formMode);
+            }}>
+            <FileText className="w-4 h-4" />
+            {model.formMode ? '양식 작성 종료' : '양식 작성'}
+          </button>
+        )}
         {!isLayoutActive && (isHangul || canViewDocxLayout) && Boolean(model.originalBytes) && (
           <>
             <button
@@ -526,6 +533,7 @@ export function RichDocEditor({
 
         <div className="toolbar-divider" />
 
+        <fieldset disabled={model.formMode} className={model.formMode ? 'hidden' : 'contents'}>
         <select
           aria-label="문단 스타일"
           value={
@@ -552,6 +560,7 @@ export function RichDocEditor({
           <option value="h3">제목 3</option>
         </select>
 
+        </fieldset>
         <select
           aria-label="글꼴 크기"
           value={activeFontSize}
@@ -577,6 +586,7 @@ export function RichDocEditor({
 
         <select
           aria-label="줄 간격"
+          disabled={model.formMode}
           value={activeLineHeight}
           onChange={(e) => {
             const v = e.target.value || null;
@@ -660,6 +670,7 @@ export function RichDocEditor({
 
         <div className="toolbar-divider" />
 
+        <fieldset disabled={model.formMode} className={model.formMode ? 'hidden' : 'contents'}>
         <button
           type="button"
           onClick={() => editor.chain().focus().setTextAlign('left').run()}
@@ -889,10 +900,11 @@ export function RichDocEditor({
           </button>
         )}
 
+        </fieldset>
         <div className="flex-1" />
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {isLayoutActive && (
+          {isLayoutActive && !model.formMode && (
             <button
               type="button"
               data-testid="rich-hf-toggle"
@@ -948,7 +960,8 @@ export function RichDocEditor({
         </div>
       </div>
 
-      {hfOpen && isLayoutActive && (
+      {model.formMode && model.native && <FormFields editor={editor} native={model.native} />}
+      {hfOpen && isLayoutActive && !model.formMode && (
         <div
           data-testid="rich-hf-popover"
           className="flex flex-wrap items-center gap-2 px-3 py-1.5 bg-[var(--surface)] border-b border-[var(--border)] text-xs shrink-0"
@@ -956,7 +969,7 @@ export function RichDocEditor({
           <PanelTop className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
           <input
             type="text"
-            value={model.headerText ?? ''}
+            disabled={fixed} value={model.headerText ?? ''}
             onChange={(e) => onChange({ ...model, headerText: e.target.value || undefined })}
             placeholder="머리글 입력…"
             aria-label="문서 머리글"
@@ -964,7 +977,7 @@ export function RichDocEditor({
           />
           <input
             type="text"
-            value={model.footerText ?? ''}
+            disabled={fixed} value={model.footerText ?? ''}
             onChange={(e) => onChange({ ...model, footerText: e.target.value || undefined })}
             placeholder="바닥글 입력…"
             aria-label="문서 바닥글"
@@ -1027,25 +1040,12 @@ export function RichDocEditor({
         </form>
       )}
 
-      {/* Format-loss warning banner for model-rebuild saves on formatted DOCX/HWPX */}
-      {dirty &&
-        protectOriginal &&
-        !canSaveInPlace &&
-        (format === 'docx' || format === 'hwpx') &&
-        (model.preservedFeatures?.length ?? 0) > 0 && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 px-4 py-2 text-xs bg-amber-50 dark:bg-amber-950/40 border-b border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 shrink-0"
-          >
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-            <span>
-              화면 편집 저장은 문서를 재구성하므로 원본 {format.toUpperCase()}의{' '}
-              <strong>{model.preservedFeatures!.join(', ')}</strong> 서식이 달라질 수 있습니다.
-              저장 시 원본 보호를 위해 <strong>다른 이름으로 저장</strong>으로 진행됩니다.
-            </span>
-          </div>
-        )}
-
+      {model.native?.unsupported && (
+        <div role="alert" className="flex items-center gap-2 px-4 py-2 text-xs text-amber-800 bg-amber-50">
+          <AlertTriangle className="w-4 h-4" />
+          {model.native.unsupported} 원본 저장이 제한됩니다. 실행 취소하거나 변환 사본으로 저장하세요.
+        </div>
+      )}
       {/* Format notice banner (e.g. legacy .hwp) */}
       {model.warnings.length > 0 && (
         <div className="flex items-center gap-2 px-4 py-2 text-xs bg-sky-50 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200 border-b border-sky-200 dark:border-sky-800 shrink-0">
@@ -1054,8 +1054,12 @@ export function RichDocEditor({
         </div>
       )}
 
-      {previewError && isLayoutActive && <div role="alert" className="px-3 py-2 text-xs text-rose-700">
-        원본 화면 갱신 실패: {previewError}
+      {blocked && <div role="alert" className="px-3 py-2 text-xs text-rose-700">
+        {blocked} {model.formMode?'양식 작성을 종료하면 다른 문단을 편집할 수 있습니다.':'구조를 변경하려면 원본 고정을 해제하세요.'}
+        <button type="button" className="ml-2 underline" onClick={()=>setBlocked('')}>닫기</button>
+      </div>}
+      {previewError && (isLayoutActive || fixed) && <div role="alert" className="px-3 py-2 text-xs text-rose-700">
+        {previewError}
       </div>}
       {/* Main Body: Outline Sidebar + Original Layout View / Fallback Paper */}
       <div className="flex-1 min-h-0 flex overflow-hidden bg-[var(--canvas)]">
@@ -1094,15 +1098,15 @@ export function RichDocEditor({
         )}
 
         {isDocxLayoutActive && model.originalBytes && (
-          <OfficeLayoutView key={docId} format="docx" bytes={editedPreviewBytes ?? model.originalBytes} editor={editor} ignoredTexts={ignoredLayoutTexts}
+          <OfficeLayoutView key={docId} format="docx" bytes={editedPreviewBytes ?? model.originalBytes} editor={editor} native={model.native} formMode={model.formMode} ignoredTexts={ignoredLayoutTexts}
             dirty={Boolean(dirty)} onSwitchToEdit={() => setViewMode('edit')} />
         )}
 
         {isHangulLayoutActive && (editedPreviewBytes || model.originalBytes) && (
           <HangulLayoutView
             bytes={(editedPreviewBytes ?? model.originalBytes)!}
-            format={editedPreviewBytes || format !== 'hwp' ? 'hwpx' : 'hwp'}
-            editor={editor} ignoredTexts={ignoredLayoutTexts}
+            format={format === 'hwp' ? 'hwp' : 'hwpx'}
+            editor={editor} native={model.native} formMode={model.formMode} ignoredTexts={ignoredLayoutTexts}
             isEditedPreview={Boolean(dirty)}
             activeMatchPageIndex={activeHangulMatchPageIndex}
             onPagesTextReady={setHangulPageTexts}
@@ -1125,7 +1129,7 @@ export function RichDocEditor({
           <div className="pb-3 mb-5 border-b border-dashed border-[var(--border)]">
             <input
               type="text"
-              value={model.headerText ?? ''}
+              disabled={fixed} value={model.headerText ?? ''}
               onChange={(e) =>
                 onChange({ ...model, headerText: e.target.value || undefined })
               }
@@ -1143,7 +1147,7 @@ export function RichDocEditor({
           <div className="pt-3 mt-8 border-t border-dashed border-[var(--border)]">
             <input
               type="text"
-              value={model.footerText ?? ''}
+              disabled={fixed} value={model.footerText ?? ''}
               onChange={(e) =>
                 onChange({ ...model, footerText: e.target.value || undefined })
               }
@@ -1168,7 +1172,7 @@ export function RichDocEditor({
         <div className="flex items-center gap-2">
           {canSaveInPlace && (
             <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-medium">
-              원본 서식 유지
+              {fixed && dirty ? (fitNote ? fitNote+' · 배치 검사 통과' : '배치 검사 통과') : format==='hwp' ? 'HWP 직접 편집' : '원본 XML 편집'}
             </span>
           )}
           <span>
@@ -1182,30 +1186,9 @@ export function RichDocEditor({
 }
 
 
-/** Keep the original archive for uniquely addressable text-only edits. Structural and
- * formatting edits use the existing source-aware serializer, with the original ZIP retained.
- */
-export async function serializeLiveLayout(
-  model: RichDocumentModel,
-  baseline: RichDocumentModel,
-  hwpBaseHwpxBytes?: Uint8Array,
-): Promise<Uint8Array> {
-  const effectiveFormat = model.originalFormat === 'hwp' ? 'hwpx' : model.originalFormat;
-  const baseBytes =
-    hwpBaseHwpxBytes ??
-    (model.originalFormat === baseline.originalFormat ? baseline.originalBytes : model.originalBytes);
-  const options = {
-    headerText: model.headerText,
-    footerText: model.footerText,
-    originalBytes: baseBytes,
-  };
-  if (options.originalBytes && (effectiveFormat === 'docx' || effectiveFormat === 'hwpx')) {
-    const result = await patchRichDocumentInPlace(
-      { ...model, originalFormat: effectiveFormat, originalBytes: options.originalBytes },
-      createRichBaseline(baseline),
-      effectiveFormat,
-    );
-    if (result) return result.bytes;
-  }
-  return effectiveFormat === 'docx' ? serializeDocx(model.html, options) : serializeHwpx(model.html, options);
+/** The preview uses the same verified archive as save. Never rebuild silently. */
+export async function serializeLiveLayout(model: RichDocumentModel, baseline?: RichDocumentModel): Promise<Uint8Array> {
+  const result = await prepareOriginal(model, model.originalBaseline ?? baseline);
+  if (!result) throw Error('원본에 적용할 수 없는 편집입니다. 변환 사본으로 저장하세요.');
+  return result.bytes;
 }

@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import type {
   CellNumberFormat,
   SheetCell,
+  SheetCellStyle,
   SheetData,
   SheetMerge,
   WorkbookModel,
@@ -12,6 +13,7 @@ import {
   inspectXlsxPreservedFeatures,
   patchXlsxCellsInPlace,
   planXlsxModelInPlacePatch,
+  type XlsxInPlacePatchResult,
 } from './xlsxInPlace';
 
 export function cellKey(row: number, col: number): string {
@@ -40,10 +42,30 @@ export function letterToColIndex(letters: string): number {
 export function parseCellRef(ref: string): { row: number; col: number } | null {
   const m = ref.trim().match(/^\$?([A-Za-z]+)\$?(\d+)$/);
   if (!m) return null;
-  return {
-    col: letterToColIndex(m[1]),
-    row: Number(m[2]) - 1,
-  };
+  const row = Number(m[2]) - 1;
+  const col = letterToColIndex(m[1]);
+  return row >= 0 && row < 1048576 && col >= 0 && col < 16384 ? { row, col } : null;
+}
+
+/** Apply one command to a draft sheet. Covered cells are not separate editable addresses. */
+export function editSheetCell(sheet: SheetData, row: number, col: number, value: string,
+  expectedValue?: string, style?: SheetCellStyle): void {
+  if (!Number.isInteger(row) || !Number.isInteger(col) || row < 0 || row >= 1048576 || col < 0 || col >= 16384) {
+    throw new Error('워크시트의 셀 범위를 벗어났습니다.');
+  }
+  const key = cellKey(row, col);
+  const current = sheet.cells[key];
+  if (expectedValue !== undefined && (current?.raw ?? '') !== expectedValue) {
+    throw new Error(`${sheet.name}!${colIndexToLetter(col)}${row + 1} 값이 변경되었습니다. 다시 확인해 주세요.`);
+  }
+  const merge = sheet.merges?.find((m) => row >= m.sRow && row <= m.eRow && col >= m.sCol && col <= m.eCol);
+  if (merge && (row !== merge.sRow || col !== merge.sCol)) {
+    throw new Error(`병합된 셀은 ${sheet.name}!${colIndexToLetter(merge.sCol)}${merge.sRow + 1}에서 편집해 주세요.`);
+  }
+  if (!value && !current?.style && !style) delete sheet.cells[key];
+  else sheet.cells[key] = { raw: value, style: style ? { ...current?.style, ...style } : current?.style };
+  sheet.rowCount = Math.max(sheet.rowCount, row + 1);
+  sheet.colCount = Math.max(sheet.colCount, col + 1);
 }
 
 export function parseRangeRef(range: string): SheetMerge | null {
@@ -84,7 +106,7 @@ export function formatCellDisplay(evaluated: string, numFmt?: CellNumberFormat):
   return evaluated;
 }
 
-function detectCellNumberFormat(rawFmt?: string): CellNumberFormat | undefined {
+export function detectCellNumberFormat(rawFmt?: string): CellNumberFormat | undefined {
   if (!rawFmt || rawFmt.toLowerCase() === 'general') return undefined;
   if (rawFmt.includes('%')) return 'percent';
   if (rawFmt.includes('₩') || rawFmt.includes('원')) return 'currency_krw';
@@ -1262,6 +1284,7 @@ export async function parseXlsx(bytes: Uint8Array): Promise<WorkbookModel> {
     sheets.push({
       id: `sheet-${idx}`,
       name: ws.name || `Sheet${idx}`,
+      freezeTopRow: ws.views?.some((v) => v.state === 'frozen' && v.ySplit === 1) ?? false,
       cells,
       rowCount: Math.max(30, maxRow + 10),
       colCount: Math.max(12, maxCol + 4),
@@ -1453,37 +1476,42 @@ export function inspectXlsxSaveStrategy(model: WorkbookModel): XlsxSaveStrategy 
   };
 }
 
-export async function serializeXlsx(model: WorkbookModel): Promise<Uint8Array> {
-  // Prefer lossless in-place XML cell patching when original .xlsx bytes exist and only cell values/formulas changed.
-  if (model.originalBytes && model.originalBaseline) {
-    const plan = planXlsxModelInPlacePatch(model);
-    if (plan.canPatchInPlace) {
-      if (plan.edits.length === 0) {
-        return new Uint8Array(model.originalBytes);
+export function originalWorkbook(model: WorkbookModel): WorkbookModel {
+  return {
+    activeSheetIndex: model.activeSheetIndex,
+    sheets: (model.originalBaseline ?? []).map((bs, idx) => ({
+      ...model.sheets[idx],
+      name: bs.name,
+      cells: Object.fromEntries(Object.entries(bs.cells).map(([k, v]) => [k, { raw: v.raw }])),
+    })),
+  };
+}
+
+/** Plan and execute before granting permission to write an original workbook. */
+export async function patchWorkbookModel(model: WorkbookModel): Promise<XlsxInPlacePatchResult> {
+  const plan = planXlsxModelInPlacePatch(model);
+  if (!model.originalBytes || !plan.canPatchInPlace) {
+    return { ok: false, reason: plan.reason ?? '원본 XLSX가 없습니다.' };
+  }
+  return patchXlsxCellsInPlace(
+    model.originalBytes, plan.edits, originalWorkbook(model), model,
+    (s, r, c) => evaluateCellValue(s, r, c, new Set(), model),
+  );
+}
+
+export async function serializeXlsx(model: WorkbookModel, options: { allowRebuild?: boolean; onFit?: (note: string) => void } = {}): Promise<Uint8Array> {
+  if (model.originalBytes) {
+    const result = await patchWorkbookModel(model);
+    if (result.ok) {
+      if (model.layoutLocked && !options.allowRebuild && result.updatedSheets.length) {
+        const { fitOfficeLayout } = await import('../platform/sheetSlideLayout');
+        const saved = await fitOfficeLayout('xlsx', model.originalBytes, result.bytes);
+        if (saved.note) options.onFit?.(saved.note);
+        return saved.bytes;
       }
-      const origWorkbook: WorkbookModel = {
-        activeSheetIndex: 0,
-        sheets: model.originalBaseline.map((bs, idx) => ({
-          id: `orig-sheet-${idx + 1}`,
-          name: bs.name,
-          rowCount: model.sheets[idx]?.rowCount ?? 30,
-          colCount: model.sheets[idx]?.colCount ?? 12,
-          cells: Object.fromEntries(
-            Object.entries(bs.cells).map(([k, v]) => [k, { raw: v.raw }]),
-          ),
-        })),
-      };
-      const patched = await patchXlsxCellsInPlace(
-        model.originalBytes,
-        plan.edits,
-        origWorkbook,
-        model,
-        (s, r, c) => evaluateCellValue(s, r, c, new Set(), model),
-      );
-      if (patched.ok) {
-        return patched.bytes;
-      }
+      return result.bytes;
     }
+    if (!options.allowRebuild) throw new Error(`${result.reason} 변환 사본으로 저장해 주세요.`);
   }
 
   const wb = new ExcelJS.Workbook();
@@ -1492,6 +1520,7 @@ export async function serializeXlsx(model: WorkbookModel): Promise<Uint8Array> {
 
   for (const sheet of model.sheets) {
     const ws = wb.addWorksheet(sheet.name || 'Sheet');
+    if (sheet.freezeTopRow) ws.views = [{ state: 'frozen', ySplit: 1 }];
 
     // Apply custom column widths
     if (sheet.colWidths) {

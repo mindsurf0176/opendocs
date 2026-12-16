@@ -1,5 +1,9 @@
+import { useRef, useState } from 'react';
 import {
   FileText,
+  History,
+  Settings2,
+  X,
   FileSpreadsheet,
   Presentation,
   FileCode2,
@@ -13,17 +17,20 @@ import {
   LoaderCircle,
 } from 'lucide-react';
 import type { SampleTemplateKey } from '../formats';
-import type { StoredDocRecord } from '../platform/storage';
+import type { RecentDoc } from '../platform/storage';
+import type { Preferences } from '../hooks/useWorkspace';
 import { FormatBadge } from './FormatBadge';
 
 interface WelcomeViewProps {
-  recentDocs: StoredDocRecord[];
+  recentDocs: RecentDoc[];
+  prefs: Preferences;
+  onPreferences: (prefs: Preferences) => void;
   picking: boolean;
   busy: boolean;
   openError?: string;
   onPickFiles: () => void;
   onCreateSample: (kind: SampleTemplateKey) => void;
-  onOpenRecent: (rec: StoredDocRecord) => void;
+  onOpenRecent: (rec: RecentDoc, version?: number) => void;
   onDeleteRecent: (id: string) => void;
 }
 
@@ -117,6 +124,8 @@ function formatBytes(n: number): string {
 
 export function WelcomeView({
   recentDocs,
+  prefs,
+  onPreferences,
   picking,
   busy,
   openError,
@@ -126,6 +135,53 @@ export function WelcomeView({
   onDeleteRecent,
 }: WelcomeViewProps) {
   const unavailable = busy || picking;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [panel, setPanel] = useState<{ type: 'settings' } | { type: 'versions' | 'delete'; doc: RecentDoc }>({ type: 'settings' });
+  const showPanel = (next: typeof panel) => {
+    setPanel(next);
+    dialog.current?.showModal();
+  };
+  const recent = (mobile: boolean) => (
+    <section className="mt-6" aria-labelledby={mobile ? 'mobile-recent-title' : 'recent-title'}>
+      <div className="flex items-center justify-between gap-2">
+        <h2 id={mobile ? 'mobile-recent-title' : 'recent-title'} className="text-sm font-semibold flex items-center gap-2">
+          {!mobile && <Clock className="w-4 h-4" aria-hidden="true" />}
+          {mobile ? '최근 문서' : '이 기기에 저장된 최근 문서'}
+        </h2>
+        <button className="toolbar-btn min-h-11 text-xs" aria-label="최근 문서 설정" onClick={() => showPanel({ type: 'settings' })}>
+          <Settings2 className="w-4 h-4" aria-hidden="true" /> 설정
+        </button>
+      </div>
+      {recentDocs.length ? (
+        <ul className="mt-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
+          {recentDocs.map(rec => (
+            <li key={rec.id} className="flex items-center min-w-0 sm:px-2 hover:bg-[var(--surface-muted)]">
+              <button type="button" disabled={unavailable} onClick={() => onOpenRecent(rec)}
+                className="flex-1 min-w-0 min-h-12 flex items-center gap-2 pl-3 pr-1 text-left disabled:opacity-60">
+                <FormatBadge format={rec.format} compact />
+                <span className="truncate text-sm font-medium">{rec.name}</span>
+                {rec.draft && <span className="text-xs text-[var(--accent)] shrink-0">복구</span>}
+              </button>
+              <span className="hidden sm:inline tabular-nums text-xs text-[var(--text-secondary)] mr-2">{formatBytes(rec.fileSize)}</span>
+              {rec.versions.length > 0 && <button type="button" disabled={unavailable}
+                aria-label={rec.name + ' 이전 버전'} title="이전 버전" onClick={() => showPanel({ type: 'versions', doc: rec })}
+                className="size-11 shrink-0 grid place-items-center text-[var(--text-secondary)] hover:text-[var(--accent)]">
+                <History className="w-4 h-4" aria-hidden="true" />
+              </button>}
+              <button type="button" disabled={unavailable} onClick={() => showPanel({ type: 'delete', doc: rec })}
+                aria-label={rec.name + ' 최근 기록 삭제'} title="기록 삭제" className="size-11 shrink-0 grid place-items-center text-[var(--text-secondary)] hover:text-rose-600">
+                <Trash2 aria-hidden="true" className="w-4 h-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-1 px-3 py-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--text-secondary)]">
+          {prefs.hidden ? '최근 문서 이름을 숨겼습니다. 설정에서 다시 표시할 수 있습니다.' : '파일을 열면 여기에 표시됩니다.'}
+        </p>
+      )}
+    </section>
+  );
   return (
     <div className="flex-1 min-h-0 overflow-auto bg-[var(--bg)]">
       <div className="sm:hidden safe-bottom" data-testid="mobile-document-home">
@@ -144,30 +200,7 @@ export function WelcomeView({
               <p className="min-w-0 break-words">{openError}</p>
             </div>
           )}
-          <section aria-labelledby="mobile-recent-title" className="mt-7">
-            <h2 id="mobile-recent-title" className="text-sm font-semibold">최근 문서</h2>
-            {recentDocs.length ? (
-              <ul className="mt-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-                {recentDocs.map((rec) => (
-                  <li key={rec.id} className="flex items-center min-w-0">
-                    <button type="button" disabled={unavailable} onClick={() => onOpenRecent(rec)}
-                      className="flex-1 min-w-0 min-h-12 flex items-center gap-2 pl-3 pr-1 text-left disabled:opacity-60">
-                      <FormatBadge format={rec.format} compact />
-                      <span className="truncate text-sm font-medium">{rec.name}</span>
-                    </button>
-                    <button type="button" disabled={unavailable} onClick={() => onDeleteRecent(rec.id)}
-                      aria-label={`${rec.name} 최근 기록 삭제`} className="size-11 shrink-0 grid place-items-center text-[var(--text-secondary)] disabled:opacity-60">
-                      <Trash2 aria-hidden="true" className="w-4 h-4" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="mt-2 px-3 py-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm text-[var(--text-secondary)]">
-                파일을 열면 여기에 표시됩니다.
-              </p>
-            )}
-          </section>
+          {recent(true)}
           <details className="mt-5 rounded-lg border border-[var(--border)] bg-[var(--surface)] group">
             <summary className="list-none min-h-12 flex items-center justify-between gap-2 px-3 cursor-pointer text-sm font-semibold [&::-webkit-details-marker]:hidden">
               샘플 문서 열기
@@ -270,49 +303,55 @@ export function WelcomeView({
           </div>
         </section>
 
-        {/* Recent Local Documents */}
-        {recentDocs.length > 0 && (
-          <section className="mt-8">
-            <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-3">
-              <Clock className="w-3.5 h-3.5" />
-              <span>이 기기에 저장된 최근 문서</span>
-            </div>
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-              {recentDocs.map((rec) => (
-                <div
-                  key={rec.id}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5 hover:bg-[var(--surface-muted)] transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onOpenRecent(rec)}
-                    className="flex items-center gap-3 min-w-0 flex-1 text-left"
-                  >
-                    <FormatBadge format={rec.format} compact />
-                    <span className="text-sm font-medium text-[var(--text-primary)] truncate">
-                      {rec.name}
-                    </span>
-                  </button>
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="text-xs text-[var(--text-secondary)] tabular-nums hidden sm:inline">
-                      {formatBytes(rec.fileSize)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onDeleteRecent(rec.id)}
-                      className="p-1.5 rounded text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                      title="기록 삭제"
-                      aria-label="기록 삭제"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+        {recent(false)}
       </div>
+      <dialog ref={dialog} aria-labelledby="recent-dialog-title" className="m-auto max-w-md w-[calc(100%-2rem)] max-h-[85dvh] overflow-y-auto rounded-xl bg-[var(--surface)] text-[var(--text-primary)] p-5 shadow-xl backdrop:bg-black/40 text-sm">
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <h2 className="font-semibold" id="recent-dialog-title">
+            {panel.type === 'settings' ? '최근 문서 설정' : panel.type === 'versions' ? '이전 버전' : '기기에서 기록을 삭제할까요?'}
+          </h2>
+          <button onClick={() => dialog.current?.close()} aria-label="닫기" className="toolbar-icon-btn"><X className="w-4 h-4" /></button>
+        </div>
+        {panel.type === 'settings' ? (
+          <div className="space-y-4">
+            <label className="flex items-center gap-2 min-h-10">
+              <input type="checkbox" checked={prefs.hidden} onChange={e => onPreferences({ ...prefs, hidden: e.target.checked })} />
+              홈과 사이드바에서 최근 문서 숨기기
+            </label>
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">목록을 숨겨도 열어 본 파일과 임시 저장본은 기기에 남습니다.</p>
+            <label className="flex items-center justify-between gap-3">저장한 기록 보관 기간
+              <select className="min-h-10 px-2 rounded border border-[var(--border)] bg-[var(--surface)]"
+                value={prefs.days} onChange={e => onPreferences({ ...prefs, days: Number(e.target.value) })}>
+                <option value={0}>계속 보관</option>
+                {[7, 30, 90].map(days => <option value={days} key={days}>{days}일</option>)}
+              </select>
+            </label>
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">기간이 지난 기록과 이전 버전은 자동 삭제됩니다. 복구 표시가 있는 문서와 열려 있는 문서는 유지합니다.</p>
+          </div>
+        ) : (
+          <>
+            <p className="break-all font-medium">{panel.doc.name}</p>
+            {panel.type === 'versions' ? (
+              <>
+                <p className="my-3 text-xs text-[var(--text-secondary)]">이전 버전을 별도 탭에서 사본으로 엽니다. 최근 5개까지 보관합니다.</p>
+                {panel.doc.versions.map(v => <button key={v.version} className="flex w-full items-center justify-between min-h-12 gap-2 border-t border-[var(--border)] text-left"
+                  onClick={() => { dialog.current?.close(); onOpenRecent(panel.doc, v.version); }}>
+                  <span>{new Date(v.updatedAt).toLocaleString('ko-KR')}<span className="block text-xs text-[var(--text-secondary)]">{v.draft ? '임시 저장' : '저장본'} · {formatBytes(v.fileSize)}</span></span>
+                  <span className="text-[var(--accent)] shrink-0">사본 열기</span>
+                </button>)}
+              </>
+            ) : (
+              <>
+                <p className="my-3">이 기기에 보관한 임시 저장본과 이전 버전도 모두 지워집니다. 원본 파일은 유지됩니다.</p>
+                <div className="flex justify-end gap-3">
+                  <button onClick={() => dialog.current?.close()} className="toolbar-btn min-h-11">취소</button>
+                  <button className="px-3 min-h-11 rounded-md bg-rose-700 text-white" onClick={() => { dialog.current?.close(); onDeleteRecent(panel.doc.id); }}>기록 삭제</button>
+                </div>
+              </>
+            )}
+          </>
+        )}
+      </dialog>
     </div>
   );
 }

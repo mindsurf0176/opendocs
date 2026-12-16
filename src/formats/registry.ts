@@ -105,8 +105,7 @@ export const FORMAT_REGISTRY: Record<DocumentFormat, FormatMetadata> = {
     extensions: ['hwp'],
     mimeTypes: ['application/x-hwp', 'application/vnd.hancom.hwp'],
     accentHex: '#0369a1',
-    saveExtension: 'hwpx',
-    saveNotice: '구형 바이너리 .hwp는 편집 후 표준 .hwpx 또는 .docx로 저장됩니다.',
+    saveExtension: 'hwp',
   },
   xlsx: {
     format: 'xlsx',
@@ -127,7 +126,7 @@ export const FORMAT_REGISTRY: Record<DocumentFormat, FormatMetadata> = {
     mimeTypes: ['application/vnd.ms-excel', 'application/vnd.oasis.opendocument.spreadsheet'],
     accentHex: '#047857',
     saveExtension: 'xlsx',
-    saveNotice: '레거시 스프레드시트는 저장 시 표준 .xlsx로 변환됩니다.',
+    saveNotice: 'XLS·ODS는 읽기 전용입니다. 편집본은 XLSX 변환 사본으로 내보낼 수 있습니다.',
   },
   csv: {
     format: 'csv',

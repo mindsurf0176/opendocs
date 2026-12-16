@@ -232,6 +232,7 @@ test('XLSX original print respects print areas, manual breaks, repeating rows an
   await expect(images).toHaveCount(1);
   await expect(images.first()).toHaveAttribute('alt', /^Notes/);
   await close();
+  await page.getByTestId('layout-lock').click();
   await page.getByTestId('xlsx-mode-edit').click();
   await page.locator('td[data-row="0"][data-col="0"]').click();
   await page.getByPlaceholder(/값 또는 수식 입력/).fill('Not saved');

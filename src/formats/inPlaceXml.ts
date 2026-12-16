@@ -1,9 +1,12 @@
+import { parsePackageXml, serializeXmlDoc, writePackagePart } from './packageXml';
 import JSZip from 'jszip';
+import { parsePptx } from './pptx';
+import { applyPptxEdits } from './pptxAnchors';
+import { patchTextNodes, protectedSource, spliceTextNodes } from './nativeText';
 import type { AgentPatchOp } from '../agent/engine';
 import type { WorkbookModel } from '../types/document';
-import { cellKey, evaluateCellValue, parseCellRef, parseXlsx } from './spreadsheet';
+import { editSheetCell, evaluateCellValue, parseCellRef, parseXlsx } from './spreadsheet';
 import {
-  canonicalStyleKey,
   inspectXlsxPreservedFeatures,
   patchXlsxCellsInPlace,
   type XlsxCellEdit,
@@ -12,15 +15,6 @@ import {
 import { inspectOfficePreservedFeatures } from './officeFeatures';
 
 export { inspectOfficePreservedFeatures, inspectXlsxPreservedFeatures };
-
-function serializeXmlDoc(doc: Document): string {
-  if (typeof XMLSerializer !== 'undefined') {
-    const raw = new XMLSerializer().serializeToString(doc);
-    return raw.startsWith('<?xml') ? raw : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${raw}`;
-  }
-  const el = doc.documentElement;
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${el.outerHTML}`;
-}
 
 function getLocalElements(root: Document | Element, localName: string): Element[] {
   const out: Element[] = [];
@@ -65,7 +59,7 @@ function hasProtectedDescendant(el: Element): boolean {
   return false;
 }
 
-function getDirectParagraphTextNodes(
+export function getDirectParagraphTextNodes(
   p: Element,
   format: 'docx' | 'hwpx' | 'pptx',
 ): Element[] {
@@ -102,17 +96,15 @@ function readDirectParagraphText(p: Element, format: 'docx' | 'hwpx'): string {
     .join('');
 }
 
-function setSingleParagraphText(
+export function setSingleParagraphText(
   p: Element,
   text: string,
   format: 'docx' | 'hwpx' | 'pptx',
 ): boolean {
+  if (protectedSource(p)) return false;
   const tNodes = getDirectParagraphTextNodes(p, format);
   if (tNodes.length > 0) {
-    tNodes[0].textContent = text;
-    if (/^\s|\s$/.test(text)) tNodes[0].setAttributeNS(XML_NS, 'xml:space', 'preserve');
-    for (let i = 1; i < tNodes.length; i++) tNodes[i].textContent = '';
-    return true;
+    return patchTextNodes(tNodes, text);
   }
 
   const doc = p.ownerDocument;
@@ -208,30 +200,9 @@ function replaceAcrossTextNodes(
     if (matchStart === -1) break;
     const matchEnd = matchStart + find.length;
 
-    let cursor = 0;
-    let inserted = false;
-    for (let i = 0; i < textNodes.length; i++) {
-      const text = pieces[i];
-      const start = cursor;
-      const end = cursor + text.length;
-      cursor = end;
-
-      if (end <= matchStart || start >= matchEnd) continue;
-
-      const prefix = start < matchStart ? text.slice(0, matchStart - start) : '';
-      const suffix = end > matchEnd ? text.slice(matchEnd - start) : '';
-
-      if (!inserted) {
-        textNodes[i].textContent = `${prefix}${replace}${suffix}`;
-        if (textNodes[i].localName === 't' && /^\s|\s$/.test(textNodes[i].textContent ?? '')) {
-          textNodes[i].setAttributeNS(XML_NS, 'xml:space', 'preserve');
-        }
-        inserted = true;
-      } else {
-        textNodes[i].textContent = `${prefix}${suffix}`;
-      }
+    if (!spliceTextNodes(textNodes, matchStart, matchEnd, replace)) {
+      throw Error("제어 문자가 있는 원본 구간은 바꿀 수 없습니다.");
     }
-
     totalReplaced++;
     searchFrom = matchStart + replace.length;
     if (!replaceAll) break;
@@ -240,18 +211,17 @@ function replaceAcrossTextNodes(
   return totalReplaced;
 }
 
-function setParagraphsPlainText(
+export function setParagraphsPlainText(
   paragraphs: Element[],
   text: string,
   format: 'docx' | 'hwpx' | 'pptx' = 'pptx',
 ): boolean {
-  if (paragraphs.length === 0) return false;
+  if (paragraphs.length === 0 || paragraphs.some(protectedSource)) return false;
   if (!text.includes('\n')) {
     if (!setSingleParagraphText(paragraphs[0], text, format)) return false;
     for (let p = 1; p < paragraphs.length; p++) {
-      for (const extraT of getDirectParagraphTextNodes(paragraphs[p], format)) {
-        extraT.textContent = '';
-      }
+      const extra = getDirectParagraphTextNodes(paragraphs[p], format);
+      if (extra.length && !patchTextNodes(extra, '')) return false;
     }
     return true;
   }
@@ -265,9 +235,8 @@ function setParagraphsPlainText(
     if (!setSingleParagraphText(paragraphs[i], lines[i], format)) return false;
   }
   for (let i = lines.length; i < paragraphs.length; i++) {
-    for (const extraT of getDirectParagraphTextNodes(paragraphs[i], format)) {
-      extraT.textContent = '';
-    }
+    const extra = getDirectParagraphTextNodes(paragraphs[i], format);
+    if (extra.length && !patchTextNodes(extra, '')) return false;
   }
   let anchor = paragraphs[paragraphs.length - 1];
   for (let i = paragraphs.length; i < lines.length; i++) {
@@ -473,7 +442,7 @@ export async function patchHwpxRichInPlace(
   const sectionDocs = await Promise.all(
     sectionPaths.map(async (p) => {
       const xml = await zip.file(p)!.async('string');
-      return { path: p, doc: new DOMParser().parseFromString(xml, 'application/xml') };
+      return { path: p, doc: parsePackageXml(xml) };
     }),
   );
 
@@ -543,9 +512,9 @@ export async function patchHwpxRichInPlace(
   }
 
   for (const { path, doc } of sectionDocs) {
-    zip.file(path, serializeXmlDoc(doc));
+    writePackagePart(zip, path, serializeXmlDoc(doc));
   }
-  zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
+  writePackagePart(zip, 'mimetype', 'application/hwp+zip');
   return { bytes: await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), log };
 }
 
@@ -557,7 +526,7 @@ export async function patchDocxRichInPlace(
   const docFile = zip.file('word/document.xml');
   if (!docFile) return null;
 
-  const doc = new DOMParser().parseFromString(await docFile.async('string'), 'application/xml');
+  const doc = parsePackageXml(await docFile.async('string'));
   const log: string[] = [];
 
   for (const [kind, text] of [
@@ -568,13 +537,10 @@ export async function patchDocxRichInPlace(
     const pattern = kind === 'header' ? /^word\/header\d+\.xml$/i : /^word\/footer\d+\.xml$/i;
     const partPath = Object.keys(zip.files).filter((k) => pattern.test(k)).sort()[0];
     if (!partPath) return null;
-    const partDoc = new DOMParser().parseFromString(
-      await zip.file(partPath)!.async('string'),
-      'application/xml',
-    );
+    const partDoc = parsePackageXml(await zip.file(partPath)!.async('string'));
     const ps = getLocalElements(partDoc, 'p');
     if (!setParagraphsPlainText(ps, text, 'docx')) return null;
-    zip.file(partPath, serializeXmlDoc(partDoc));
+    writePackagePart(zip, partPath, serializeXmlDoc(partDoc));
     log.push(`in-place docx set_${kind} (${partPath})`);
   }
 
@@ -611,7 +577,7 @@ export async function patchDocxRichInPlace(
     return null;
   }
 
-  zip.file('word/document.xml', serializeXmlDoc(doc));
+  writePackagePart(zip, 'word/document.xml', serializeXmlDoc(doc));
   return { bytes: await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), log };
 }
 
@@ -652,7 +618,7 @@ export async function patchHwpxInPlace(
   const sectionDocs = await Promise.all(
     sectionPaths.map(async (p) => {
       const xml = await zip.file(p)!.async('string');
-      return { path: p, doc: new DOMParser().parseFromString(xml, 'application/xml') };
+      return { path: p, doc: parsePackageXml(xml) };
     }),
   );
 
@@ -713,9 +679,9 @@ export async function patchHwpxInPlace(
   }
 
   for (const { path, doc } of sectionDocs) {
-    zip.file(path, serializeXmlDoc(doc));
+    writePackagePart(zip, path, serializeXmlDoc(doc));
   }
-  zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
+  writePackagePart(zip, 'mimetype', 'application/hwp+zip');
   const outBytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   return { bytes: outBytes, log };
 }
@@ -749,7 +715,7 @@ export async function patchDocxInPlace(
   if (!docFile) return null;
 
   const docXml = await docFile.async('string');
-  const doc = new DOMParser().parseFromString(docXml, 'application/xml');
+  const doc = parsePackageXml(docXml);
   const log: string[] = [];
 
   for (const op of ops) {
@@ -793,15 +759,15 @@ export async function patchDocxInPlace(
       const partPath = Object.keys(zip.files).filter((k) => pattern.test(k)).sort()[0];
       if (!partPath) return null;
       const partXml = await zip.file(partPath)!.async('string');
-      const partDoc = new DOMParser().parseFromString(partXml, 'application/xml');
+      const partDoc = parsePackageXml(partXml);
       const ps = getLocalElements(partDoc, 'p');
       if (!setParagraphsPlainText(ps, op.text, 'docx')) return null;
-      zip.file(partPath, serializeXmlDoc(partDoc));
+      writePackagePart(zip, partPath, serializeXmlDoc(partDoc));
       log.push(`in-place docx ${op.op} (${partPath})`);
     }
   }
 
-  zip.file('word/document.xml', serializeXmlDoc(doc));
+  writePackagePart(zip, 'word/document.xml', serializeXmlDoc(doc));
   const outBytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   return { bytes: outBytes, log };
 }
@@ -835,106 +801,8 @@ export async function patchPptxInPlace(
   ops: AgentPatchOp[],
 ): Promise<{ bytes: Uint8Array; log: string[] } | null> {
   if (!canPatchPptxInPlace(ops)) return null;
-
-  const zip = await JSZip.loadAsync(originalBytes);
-  const slidePaths = Object.keys(zip.files)
-    .filter((p) => /^ppt\/slides\/slide\d+\.xml$/i.test(p))
-    .sort((a, b) => {
-      const na = Number(a.match(/slide(\d+)\.xml$/i)?.[1] ?? 0);
-      const nb = Number(b.match(/slide(\d+)\.xml$/i)?.[1] ?? 0);
-      return na - nb;
-    });
-  if (slidePaths.length === 0) return null;
-
-  const slideDocs = new Map<string, Document>();
-  const getSlideDoc = async (slidePath: string): Promise<Document> => {
-    let d = slideDocs.get(slidePath);
-    if (!d) {
-      const xml = await zip.file(slidePath)!.async('string');
-      d = new DOMParser().parseFromString(xml, 'application/xml');
-      slideDocs.set(slidePath, d);
-    }
-    return d;
-  };
-
-  const log: string[] = [];
-
-  for (const op of ops) {
-    if (op.op === 'replace_text') {
-      let count = 0;
-      const targetPaths =
-        op.slide !== undefined
-          ? slidePaths[op.slide - 1]
-            ? [slidePaths[op.slide - 1]]
-            : []
-          : slidePaths;
-      for (const sp of targetPaths) {
-        const doc = await getSlideDoc(sp);
-        for (const p of getLocalElements(doc, 'p')) {
-          const tNodes = getLocalElements(p, 't');
-          count += replaceAcrossTextNodes(tNodes, op.find, op.replace, op.all !== false);
-          if (op.all === false && count > 0) break;
-        }
-        if (op.all === false && count > 0) break;
-      }
-      log.push(`in-place pptx replace_text: ${count} hit(s)`);
-    } else if (op.op === 'set_slide_element') {
-      const sp = slidePaths[op.slide - 1];
-      if (!sp) return null;
-      const doc = await getSlideDoc(sp);
-      const textShapes = getLocalElements(doc, 'sp').filter(
-        (shape) => getLocalElements(shape, 't').length > 0,
-      );
-      const targetShape = textShapes[op.elementIndex ?? 0];
-      if (!targetShape) return null;
-      const ps = getLocalElements(targetShape, 'p');
-      if (!setParagraphsPlainText(ps, op.text ?? '')) return null;
-      log.push(`in-place pptx set_slide_element slide:${op.slide}`);
-    } else if (op.op === 'set_slide_table_cell') {
-      const sp = slidePaths[op.slide - 1];
-      if (!sp) return null;
-      const doc = await getSlideDoc(sp);
-      const tables = getLocalElements(doc, 'tbl');
-      const tbl = tables[0];
-      if (!tbl) return null;
-      const tr = getDirectChildren(tbl, 'tr')[op.row];
-      const tc = tr ? getDirectChildren(tr, 'tc')[op.col] : null;
-      if (!tc) return null;
-      const ps = getLocalElements(tc, 'p');
-      if (!setParagraphsPlainText(ps, op.text)) return null;
-      log.push(`in-place pptx set_slide_table_cell slide:${op.slide}[${op.row},${op.col}]`);
-    } else if (op.op === 'set_slide_notes') {
-      const sp = slidePaths[op.slide - 1];
-      if (!sp) return null;
-      const slideNum = sp.match(/slide(\d+)\.xml$/i)?.[1];
-      const notesPath = `ppt/notesSlides/notesSlide${slideNum}.xml`;
-      const notesFile = zip.file(notesPath);
-      if (!notesFile) return null;
-      const notesDoc = new DOMParser().parseFromString(
-        await notesFile.async('string'),
-        'application/xml',
-      );
-      const nonFieldTs = getLocalElements(notesDoc, 't').filter((t) => {
-        let cur: Element | null = t.parentElement;
-        while (cur) {
-          if (cur.localName === 'fld') return false;
-          cur = cur.parentElement;
-        }
-        return true;
-      });
-      if (nonFieldTs.length === 0) return null;
-      nonFieldTs[0].textContent = op.notes;
-      for (let i = 1; i < nonFieldTs.length; i++) nonFieldTs[i].textContent = '';
-      zip.file(notesPath, serializeXmlDoc(notesDoc));
-      log.push(`in-place pptx set_slide_notes slide:${op.slide}`);
-    }
-  }
-
-  for (const [sp, doc] of slideDocs.entries()) {
-    zip.file(sp, serializeXmlDoc(doc));
-  }
-  const outBytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
-  return { bytes: outBytes, log };
+  const model = await parsePptx(originalBytes);
+  return applyPptxEdits(originalBytes, model.slides, ops);
 }
 
 export function getInPlaceSkipReason(
@@ -988,7 +856,8 @@ export function checkXlsxOpsInPlaceSupport(
   }
   for (const op of ops) {
     if (op.op === 'set_cell') {
-      if (op.style && canonicalStyleKey(op.style) !== '') {
+      // Explicit defaults (such as bold:false) remove existing formatting too.
+      if (op.style && Object.keys(op.style).length > 0) {
         return {
           ok: false,
           reason: `set_cell(${op.cell})의 셀 서식(style) 변경은 원본 XML 국소 패치를 지원하지 않습니다.`,
@@ -1037,7 +906,7 @@ export async function patchXlsxInPlace(
   const resolveSheetIdx = (selector?: string | number): number => {
     if (selector === undefined) return updatedWorkbook.activeSheetIndex;
     if (typeof selector === 'number') {
-      if (selector < 0 || selector >= updatedWorkbook.sheets.length) return -1;
+      if (!Number.isInteger(selector) || selector < 0 || selector >= updatedWorkbook.sheets.length) return -1;
       return selector;
     }
     return updatedWorkbook.sheets.findIndex((s) => s.name === selector);
@@ -1055,11 +924,7 @@ export async function patchXlsxInPlace(
       if (!ref) {
         return { ok: false, reason: `잘못된 셀 좌표입니다: ${op.cell}` };
       }
-      const k = cellKey(ref.row, ref.col);
-      updatedWorkbook.sheets[sIdx].cells[k] = {
-        ...updatedWorkbook.sheets[sIdx].cells[k],
-        raw: op.value,
-      };
+      editSheetCell(updatedWorkbook.sheets[sIdx], ref.row, ref.col, op.value, op.expectedValue);
       edits.push({ sheetIndex: sIdx, row: ref.row, col: ref.col, value: op.value });
     } else if (op.op === 'set_range') {
       const sIdx = resolveSheetIdx(op.sheet);
@@ -1074,11 +939,7 @@ export async function patchXlsxInPlace(
         rowVals.forEach((val, cOff) => {
           const r = start.row + rOff;
           const c = start.col + cOff;
-          const k = cellKey(r, c);
-          updatedWorkbook.sheets[sIdx].cells[k] = {
-            ...updatedWorkbook.sheets[sIdx].cells[k],
-            raw: val,
-          };
+          editSheetCell(updatedWorkbook.sheets[sIdx], r, c, val);
           edits.push({ sheetIndex: sIdx, row: r, col: c, value: val });
         });
       });
@@ -1090,6 +951,6 @@ export async function patchXlsxInPlace(
     edits,
     origWorkbook,
     updatedWorkbook,
-    evaluateCellValue,
+    (s, r, c) => evaluateCellValue(s, r, c, new Set(), updatedWorkbook),
   );
 }

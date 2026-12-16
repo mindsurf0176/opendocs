@@ -9,6 +9,12 @@ import {
   Sun,
   Moon,
   FileStack,
+  Type,
+  FileOutput,
+  Columns2,
+  LockKeyhole,
+  ScanText,
+  LockKeyholeOpen,
   CheckCircle2,
   AlertTriangle,
   Home,
@@ -27,13 +33,13 @@ import {
   serializeDocumentToBytes,
   type SampleTemplateKey,
 } from './formats';
-import { getFormatMeta, replaceExtension, suggestEditedCopyName } from './formats/registry';
+import { getFormatMeta, getExtension, replaceExtension, suggestEditedCopyName } from './formats/registry';
 import { convertDocumentToTarget, type ConversionTarget } from './formats/convert';
-import { inspectXlsxSaveStrategy } from './formats/spreadsheet';
 import { createWorkbookBaseline, inspectXlsxPreservedFeatures } from './formats/xlsxInPlace';
-import { createRichBaseline, patchRichDocumentInPlace } from './formats/richInPlaceDiff';
 import { extractPdfPagesTextBrowser } from './platform/pdfBrowser';
 import {
+  isIosTauriRuntime,
+  updateIosOriginal,
   isTauriRuntime,
   pickLocalFiles,
   selectNativeFile,
@@ -44,24 +50,25 @@ import {
   statNativeFile,
   subscribeNativeOpenFiles,
 } from './platform/fileSystem';
-import {
-  deleteWorkspaceDoc,
-  listWorkspaceDocs,
-  saveWorkspaceDoc,
-  type StoredDocRecord,
-} from './platform/storage';
+import { readWorkspaceDoc, type RecentDoc } from './platform/storage';
+import { useWorkspace } from './hooks/useWorkspace';
 import {
   isProFeatureAllowed,
   resolveEntitlementState,
   syncMobileProEntitlement,
   type ProEntitlementState,
+  type ProFeatureId,
 } from './platform/pro';
 import { initMobileBillingBridge } from './platform/mobileBillingBridge';
 import { FormatBadge } from './components/FormatBadge';
 import { WelcomeView } from './components/WelcomeView';
 import { AgentDrawer } from './components/AgentDrawer';
 import { ConvertMenu } from './components/ConvertMenu';
+import { OutputPane } from './components/OutputPane';
+import { useOutputPin } from './hooks/useOutputPin';
 import { PrintModal } from './components/PrintModal';
+import { supportsOriginalApp, type ApplicationOutput } from './platform/originalRender';
+import { DocumentFonts } from './components/DocumentFonts';
 import { LicenseModal, ProModal } from './components/AppModals';
 import {
   applyPatchOps,
@@ -72,6 +79,7 @@ import {
   validateDocument,
   type AgentPatchOp,
 } from './agent/engine';
+const PreciseEditor = lazy(() => import('./components/PreciseEditor').then(m => ({ default: m.PreciseEditor })));
 const TextEditor = lazy(() =>
   import('./editors/TextEditor').then((m) => ({ default: m.TextEditor })),
 );
@@ -96,12 +104,24 @@ interface ToastState {
 export function App() {
   const [docs, setDocs] = useState<OpenDocument[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [recentDocs, setRecentDocs] = useState<StoredDocRecord[]>([]);
+  const saving = useRef(false);
+  const workspace = useWorkspace(docs, activeId, saving);
+  const { record, flush, adoptDraft, live } = workspace;
+  const recentDocs = workspace.prefs.hidden ? [] : workspace.recentDocs;
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarSide, setSidebarSide] = useState<'left' | 'right'>('left');
   const [dark, setDark] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [copyRequest,setCopyRequest] = useState<{id:string;reason:string}>();
+  const discard = useRef<HTMLDialogElement>(null);
+  const [closing, setClosing] = useState<OpenDocument>();
+  const ios = isIosTauriRuntime();
+  const iosSources = useRef(new Map<string, { name: string; bytes: Uint8Array }>());
+  const saveChoice = useRef<HTMLDialogElement>(null);
+  // If a keystroke races an overwrite, keep the pending command history based
+  // on its own original bytes but check the next write against the saved file.
+  const diskSnapshots = useRef(new WeakMap<Uint8Array, Uint8Array>());
   const [busy, setBusy] = useState(false);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<string>();
@@ -109,17 +129,55 @@ export function App() {
   const openQueue = useRef(Promise.resolve());
   const [findOpen, setFindOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
-  const [printOpen, setPrintOpen] = useState(false);
+  const [printOpen, setPrintOpen] = useState<boolean | 'application' | 'compare' | 'pair'>(false);
+  const [precise, setPrecise] = useState<{ doc: OpenDocument; output?: ApplicationOutput; page?: number }>();
+  const [fontOpen, setFontOpen] = useState(false);
+  useEffect(() => {
+    const show = () => setFontOpen(true);
+    window.addEventListener('opendocs:fonts', show);
+    return () => window.removeEventListener('opendocs:fonts', show);
+  }, []);
   const [licenseOpen, setLicenseOpen] = useState(false);
   const [entitlement, setEntitlement] = useState<ProEntitlementState>(() =>
     resolveEntitlementState(),
   );
   const [proModalOpen, setProModalOpen] = useState(false);
-  const [autosaveStatus, setAutosaveStatus] = useState<'idle' | 'saved'>('idle');
   const [externalChangedId, setExternalChangedId] = useState<string | null>(null);
   const mtimeByDocIdRef = useRef<Record<string, number>>({});
 
   const activeDoc = docs.find((d) => d.id === activeId) ?? null;
+  const iosSource = activeDoc && iosSources.current.get(activeDoc.id);
+  const autosaveStatus = activeDoc ? workspace.status.get(activeDoc) : undefined;
+  const failedDraft = activeDoc?.dirty && autosaveStatus === 'failed' ? activeDoc :
+    docs.find(d => d.dirty && workspace.status.get(d) === 'failed');
+  const proof = useOutputPin(activeDoc, docs);
+  const authoritative = proof.pin && proof.pin.output.origin !== 'reference';
+  const canUseOriginalApp = activeDoc && supportsOriginalApp(activeDoc);
+  // A new revision, bridge edit, reload or tab change invalidates this session.
+  useEffect(() => {
+    if (precise && (precise.doc !== activeDoc || (precise.output && precise.output !== proof.current)))
+      setPrecise(undefined);
+  }, [precise, activeDoc, proof.current]);
+  const compareEdits = activeDoc?.dirty && (canUseOriginalApp || activeDoc.format === 'pdf');
+  const lockAvailable = activeDoc?.payload.kind !== 'text' && activeDoc?.payload.data.layoutLocked !== undefined;
+  const layoutLocked = activeDoc?.payload.kind !== 'text' && !!activeDoc?.payload.data.layoutLocked;
+  const toggleLayoutLock = () => {
+    if (!activeDoc) return;
+    setToast(null);
+    setDocs(list=>list.map(d=>{
+      if (d.id !== activeDoc.id) return d;
+      const p=d.payload;
+      switch(p.kind){
+        case 'rich': return {...d,payload:{kind:p.kind,data:{...p.data,layoutLocked:!layoutLocked,formMode:false}}};
+        case 'spreadsheet': return {...d,payload:{kind:p.kind,data:{...p.data,layoutLocked:!layoutLocked}}};
+        case 'presentation': return {...d,payload:{kind:p.kind,data:{...p.data,layoutLocked:!layoutLocked}}};
+        case 'pdf': return {...d,payload:{kind:p.kind,data:{...p.data,layoutLocked:!layoutLocked}}};
+        default: return d;
+      }
+    }));
+  };
+  const bridgeDoc = useRef(activeDoc);
+  bridgeDoc.current = activeDoc;
 
   const notify = useCallback((type: 'ok' | 'error', message: string) => {
     setToast({ type, message });
@@ -135,14 +193,11 @@ export function App() {
     document.documentElement.classList.toggle('dark', dark);
   }, [dark]);
 
-  const refreshRecents = useCallback(async () => {
-    const items = await listWorkspaceDocs();
-    setRecentDocs(items);
-  }, []);
-
-  useEffect(() => {
-    void refreshRecents();
-  }, [refreshRecents]);
+  const requestFeature = useCallback((feature: ProFeatureId) => {
+    if (isProFeatureAllowed(entitlement, feature)) return true;
+    setProModalOpen(true);
+    return false;
+  }, [entitlement]);
 
   useEffect(() => {
     if (!initMobileBillingBridge()) return;
@@ -171,7 +226,7 @@ export function App() {
           const d = opened[i];
           const b = rawBytesList[i];
           if (b) {
-            await saveWorkspaceDoc({
+            await record(d, {
               id: d.id,
               name: d.name,
               format: d.format,
@@ -181,10 +236,9 @@ export function App() {
             });
           }
         }
-        await refreshRecents();
       }
     },
-    [refreshRecents],
+    [record],
   );
 
   const openSelected = useCallback((files: LocalFileSelection[]) => {
@@ -205,6 +259,11 @@ export function App() {
             const doc = await openDocumentFromBytes(loaded.name, loaded.bytes, {
               nativeHandle: loaded.handle, nativePath: loaded.nativePath,
             });
+            if (isIosTauriRuntime() && loaded.name === doc.name && doc.format !== 'xls' &&
+                loaded.bytes.length <= 64 * 1024 * 1024 &&
+                getFormatMeta(doc.format).saveExtension === getExtension(doc.name)) {
+              iosSources.current.set(doc.id, { name: loaded.name, bytes: loaded.bytes });
+            }
             parsed.push(doc);
             rawBytes.push(loaded.bytes);
           } catch { unsupported.push(loaded.name); }
@@ -257,47 +316,52 @@ export function App() {
   );
 
   const handleOpenRecent = useCallback(
-    async (rec: StoredDocRecord) => {
-      const existing = docs.find((d) => d.id === rec.id);
-      if (existing) {
+    async (item: RecentDoc, version?: number) => {
+      const existing = docs.find(d => d.id === item.id);
+      if (existing && version === undefined) {
         setActiveId(existing.id);
         setSidebarOpen(false);
         return;
       }
       try {
         setBusy(true);
-        const doc = await openDocumentFromBytes(rec.name, rec.bytes, {
-          id: rec.id,
-          forceFormat: rec.format,
+        const rec = await readWorkspaceDoc(item.id, version);
+        const copy = version !== undefined;
+        const doc = await openDocumentFromBytes(copy ? '복원본-' + rec.name : rec.name, rec.bytes, {
+          id: copy ? undefined : rec.id, forceFormat: rec.format,
         });
+        if (copy || rec.draft) {
+          doc.dirty = true;
+          if (!copy) adoptDraft(doc);
+        }
         await addOpenedDocs([doc]);
+        if (rec.convertedHangulCopy) {
+          notify('ok', '이전 버전의 HWPX 사본입니다. 원본 HWP는 파일 열기로 선택하세요.');
+        } else if (doc.dirty) notify('ok', '복구본을 열었습니다. 파일로 보관하려면 저장하세요.');
       } catch (err) {
         notify('error', (err as Error).message || '최근 문서를 불러오지 못했습니다.');
       } finally {
         setBusy(false);
       }
     },
-    [docs, addOpenedDocs, notify],
-  );
-
-  const handleDeleteRecent = useCallback(
-    async (id: string) => {
-      await deleteWorkspaceDoc(id);
-      await refreshRecents();
-    },
-    [refreshRecents],
+    [docs, addOpenedDocs, adoptDraft, notify],
   );
 
   const updateActivePayload = useCallback(
     (nextPayload: DocumentPayload) => {
       if (!activeId) return;
+      setToast(null);
       setDocs((prev) =>
         prev.map((d) =>
           d.id === activeId
             ? {
                 ...d, dirty: true, updatedAt: Date.now(),
-                payload: d.payload.kind === 'pdf' && nextPayload.kind === 'pdf'
-                  ? { kind: 'pdf', data: { ...nextPayload.data, savedPrintBytes: d.payload.data.savedPrintBytes } }
+                payload: nextPayload.kind !== 'text' && d.payload.kind !== 'text' && nextPayload.kind===d.payload.kind
+                  ? { ...nextPayload, data: {
+                      ...nextPayload.data, layoutLocked: d.payload.data.layoutLocked,
+                      ...(d.payload.kind==='pdf' ? { savedPrintBytes: d.payload.data.savedPrintBytes } : {}),
+                      ...(d.payload.kind==='rich' ? { formMode: d.payload.data.formMode } : {}),
+                    } } as DocumentPayload
                   : nextPayload,
               }
             : d,
@@ -326,76 +390,59 @@ export function App() {
   }, [activeId]);
 
   const handleSave = useCallback(
-    async (options?: { forceSaveAs?: boolean; targetFormat?: DocumentFormat }) => {
-      if (!activeDoc) return;
+    async (options?: { forceSaveAs?: boolean; targetFormat?: DocumentFormat; convertCopy?: boolean; updateOriginal?: boolean }) => {
+      if (!activeDoc || saving.current) return;
+      if (saveChoice.current?.open) return;
+      if (iosSource && activeDoc.dirty && !options?.forceSaveAs && !options?.targetFormat &&
+          !options?.convertCopy && !options?.updateOriginal) {
+        saveChoice.current?.showModal();
+        return;
+      }
+      if (options?.targetFormat && options.targetFormat !== activeDoc.format &&
+          !requestFeature('cross_format_convert')) return;
+      saving.current = true;
+      let checkingForm = layoutLocked || (activeDoc.payload.kind === 'rich' && activeDoc.payload.data.formMode);
       try {
         setBusy(true);
-        const xlsxStrategy =
-          activeDoc.payload.kind === 'spreadsheet' &&
-          (options?.targetFormat ?? activeDoc.format) === 'xlsx'
-            ? inspectXlsxSaveStrategy(activeDoc.payload.data)
-            : null;
-        const targetFmt = options?.targetFormat ?? activeDoc.format;
         const payload = activeDoc.payload;
-        const unchangedOriginal = !activeDoc.dirty && targetFmt === activeDoc.format
-          ? targetFmt === 'pptx' && payload.kind === 'presentation'
-            ? payload.data.originalBytes
-            : targetFmt === 'xlsx' && payload.kind === 'spreadsheet'
-              ? payload.data.originalBytes
-              : (targetFmt === 'docx' || targetFmt === 'hwpx') &&
-                  payload.kind === 'rich' &&
-                  payload.data.originalFormat === targetFmt
-                ? payload.data.originalBytes
-                : undefined
-          : undefined;
-        const hasNativeTarget = Boolean(activeDoc.nativePath || activeDoc.nativeHandle);
-        const pptxInPlace =
-          activeDoc.format === 'pptx' &&
-          payload.kind === 'presentation' &&
-          Boolean(payload.data.inPlaceLayoutPatched);
-        const richPatched =
-          !unchangedOriginal &&
-          targetFmt === activeDoc.format &&
-          (targetFmt === 'docx' || targetFmt === 'hwpx') &&
-          payload.kind === 'rich' &&
-          payload.data.originalFormat === targetFmt &&
-          payload.data.originalBaseline
-            ? await patchRichDocumentInPlace(
-                payload.data,
-                payload.data.originalBaseline,
-                targetFmt,
-              )
-            : null;
-        const richInPlace = Boolean(richPatched);
-        const protectOriginalDoc = Boolean(
-          !options?.forceSaveAs &&
-            !unchangedOriginal &&
-            !pptxInPlace &&
-            !richInPlace &&
-            hasNativeTarget &&
-            targetFmt === activeDoc.format &&
-            (Boolean(xlsxStrategy?.lossy) ||
-              (activeDoc.protectOriginalOverwrite &&
-                (activeDoc.format === 'docx' ||
-                  activeDoc.format === 'hwpx' ||
-                  activeDoc.format === 'pptx'))),
-        );
-
-        const { bytes, actualFormat } = unchangedOriginal
-          ? { bytes: unchangedOriginal, actualFormat: targetFmt }
-          : richPatched
-            ? { bytes: richPatched.bytes, actualFormat: targetFmt }
-            : await serializeDocumentToBytes(activeDoc, options?.targetFormat);
+        const original = payload.kind === 'rich' || payload.kind === 'presentation' || payload.kind === 'spreadsheet'
+          ? payload.data.originalBytes : payload.kind === 'pdf' ? payload.data.savedPrintBytes ?? payload.data.sourceBytes : undefined;
+        const unchangedOriginal = !activeDoc.dirty && !options?.targetFormat && !options?.convertCopy && activeDoc.format !== 'xls' ? original : undefined;
+        const ext = getExtension(activeDoc.name);
+        const wrongHangulExtension = (activeDoc.format === 'hwpx' && ext === 'hwp') ||
+          (activeDoc.format === 'hwp' && ext === 'hwpx');
+        const protectOriginalDoc = Boolean(options?.convertCopy || options?.targetFormat || wrongHangulExtension);
+        let fitNotice = '';
+        const {bytes,actualFormat} = unchangedOriginal
+          ? {bytes:unchangedOriginal,actualFormat:activeDoc.format}
+          : activeDoc.format==='hwp' && options?.targetFormat==='hwpx'
+            ? {bytes:(await convertDocumentToTarget(activeDoc,'hwpx')).bytes,actualFormat:'hwpx' as const}
+            : await serializeDocumentToBytes(activeDoc,options?.targetFormat,{
+                allowRebuild:options?.convertCopy, onFit: note=>{fitNotice=note;},
+              });
+        checkingForm = false;
+        const richSaved = !unchangedOriginal && !protectOriginalDoc && payload.kind === 'rich'
+          ? await openDocumentFromBytes(activeDoc.name,bytes,{forceFormat:actualFormat}) : undefined;
         const meta = getFormatMeta(actualFormat);
         const baseTargetName =
-          actualFormat !== activeDoc.format
+          actualFormat !== activeDoc.format || wrongHangulExtension
             ? replaceExtension(activeDoc.name, meta.saveExtension)
             : activeDoc.name;
-        const targetName = protectOriginalDoc
+        const iosCopy = ios && options?.forceSaveAs && !protectOriginalDoc;
+        let targetName = options?.convertCopy || iosCopy
           ? suggestEditedCopyName(baseTargetName)
           : baseTargetName;
+        if (iosCopy && targetName === baseTargetName) {
+          targetName = baseTargetName.replace(/-edited(?=\.[^.]+$|$)/i, '-edited-copy');
+        }
 
-        const { savedName, handle, nativePath } = await saveBytesToDisk(targetName, bytes, {
+        if (options?.updateOriginal && (!iosSource || iosSource.name !== targetName ||
+            protectOriginalDoc || actualFormat !== activeDoc.format)) {
+          throw Error('원본과 형식 또는 이름이 다릅니다. 사본으로 저장하세요.');
+        }
+        const { savedName, handle, nativePath } = options?.updateOriginal && iosSource
+          ? await updateIosOriginal(iosSource.name, iosSource.bytes, bytes)
+          : await saveBytesToDisk(targetName, bytes, {
           handle:
             actualFormat === activeDoc.format && !protectOriginalDoc
               ? activeDoc.nativeHandle
@@ -407,9 +454,27 @@ export function App() {
           forceSaveAs:
             options?.forceSaveAs || actualFormat !== activeDoc.format || protectOriginalDoc,
           mimeType: meta.mimeTypes[0],
+          protectedPath: protectOriginalDoc || actualFormat !== activeDoc.format ? activeDoc.nativePath : undefined,
+          protectedHandle: protectOriginalDoc || actualFormat !== activeDoc.format ? activeDoc.nativeHandle : undefined,
+          expectedBytes: !protectOriginalDoc && actualFormat === activeDoc.format && original
+            ? diskSnapshots.current.get(original) ?? original : undefined,
         });
+        if (options?.updateOriginal) iosSources.current.set(activeDoc.id, { name: savedName, bytes });
+        if (iosCopy && iosSource) {
+          notify('ok', savedName + ' 사본을 내보냈습니다. 이 탭의 편집 내용은 유지됩니다.' + (fitNotice ? ' · ' + fitNotice : ''));
+          return;
+        }
+        if (original && ((nativePath && nativePath === activeDoc.nativePath) ||
+            (handle && handle === activeDoc.nativeHandle))) {
+          diskSnapshots.current.set(original, bytes);
+        }
+        if (protectOriginalDoc) {
+          notify('ok', savedName + (wrongHangulExtension && !options?.targetFormat
+            ? ' 실제 파일 형식으로 사본 저장 완료' : ' 변환 사본 저장 완료'));
+          return;
+        }
 
-        await saveWorkspaceDoc({
+        await record(activeDoc, {
           id: activeDoc.id,
           name: savedName,
           format: actualFormat,
@@ -417,7 +482,6 @@ export function App() {
           updatedAt: Date.now(),
           fileSize: bytes.byteLength,
         });
-        await refreshRecents();
 
         const nextPreserved =
           !options?.targetFormat &&
@@ -430,6 +494,8 @@ export function App() {
           setDocs((prev) =>
             prev.map((d) => {
               if (d.id !== activeDoc.id) return d;
+              // A later keystroke must never be marked as part of this saved snapshot.
+              if (d.payload !== activeDoc.payload && d.dirty) return d;
               let nextPayload: DocumentPayload = d.payload;
               if (!unchangedOriginal) {
                 if (d.payload.kind === 'spreadsheet' && actualFormat === 'xlsx') {
@@ -442,31 +508,13 @@ export function App() {
                       preservedFeatures: nextPreserved ?? [],
                     },
                   };
-                } else if (d.payload.kind === 'rich' && actualFormat === 'hwpx') {
-                  nextPayload = {
-                    kind: 'rich',
-                    data: {
-                      ...d.payload.data,
-                      originalFormat: 'hwpx',
-                      originalBytes: new Uint8Array(bytes),
-                      originalBaseline: createRichBaseline(d.payload.data),
-                      warnings:
-                        d.payload.data.originalFormat === 'hwp' ? [] : d.payload.data.warnings,
-                    },
-                  };
-                } else if (d.payload.kind === 'rich' && actualFormat === 'docx') {
-                  nextPayload = {
-                    kind: 'rich',
-                    data: {
-                      ...d.payload.data,
-                      originalBytes: new Uint8Array(bytes),
-                      originalBaseline: createRichBaseline(d.payload.data),
-                    },
-                  };
+                } else if (d.payload.kind === 'rich' && richSaved?.payload.kind === 'rich') {
+                  nextPayload = {kind:'rich',data:{...richSaved.payload.data,formMode:d.payload.data.formMode,layoutLocked:d.payload.data.layoutLocked}};
                 } else if (d.payload.kind === 'presentation' && actualFormat === 'pptx') {
                   nextPayload = {
                     kind: 'presentation',
-                    data: { ...d.payload.data, originalBytes: bytes },
+                    data: { ...d.payload.data, originalBytes: bytes, originalSlides:structuredClone(d.payload.data.slides),
+                      originalAspectRatio:d.payload.data.aspectRatio, slideTextEdits:undefined },
                   };
                 } else if (d.payload.kind === 'pdf' && actualFormat === 'pdf') {
                   nextPayload = { kind: 'pdf', data: { ...d.payload.data, savedPrintBytes: bytes } };
@@ -479,8 +527,8 @@ export function App() {
                 payload: nextPayload,
                 dirty: false,
                 fileSize: bytes.byteLength,
-                nativeHandle: handle ?? d.nativeHandle,
-                nativePath: nativePath ?? d.nativePath,
+                nativeHandle: handle ?? (actualFormat === d.format && !options?.forceSaveAs ? d.nativeHandle : undefined),
+                nativePath: nativePath ?? (actualFormat === d.format && !options?.forceSaveAs ? d.nativePath : undefined),
                 protectOriginalOverwrite: unchangedOriginal && (d.payload.kind === 'rich' || d.payload.kind === 'presentation')
                   ? Boolean((handle || nativePath || d.nativeHandle || d.nativePath) && d.payload.data.preservedFeatures?.length)
                   : protectOriginalDoc ? false : d.protectOriginalOverwrite,
@@ -492,41 +540,47 @@ export function App() {
           const st = await statNativeFile(nativePath);
           if (st) mtimeByDocIdRef.current[activeDoc.id] = st.mtimeMs;
         }
-        notify(
-          'ok',
-          protectOriginalDoc
-            ? `${savedName} 별도 저장 완료 (원본 서식 보호를 위해 덮어쓰지 않음)`
-            : `${savedName} 저장 완료`,
-        );
+        const result = options?.updateOriginal ? ' 원본에 저장했습니다.' : ios ? ' 파일 앱으로 내보냈습니다.' : ' 저장 완료';
+        notify('ok', savedName + result + (fitNotice ? ' · ' + fitNotice : ''));
       } catch (err) {
         if ((err as DOMException)?.name === 'AbortError') return;
-        notify('error', (err as Error).message || '저장 중 오류가 발생했습니다.');
+        // A failed preflight for superseded text must not contradict the
+        // new layout result. Actual file-write errors are always reported.
+        if (checkingForm && bridgeDoc.current?.payload !== activeDoc.payload) return;
+        const message = (err as Error).message || '저장 중 오류가 발생했습니다.';
+        if (!layoutLocked && !options?.convertCopy && message.includes('변환 사본')) {
+          setCopyRequest({id:activeDoc.id,reason:message});
+        } else notify('error',message);
       } finally {
+        saving.current = false;
         setBusy(false);
       }
     },
-    [activeDoc, notify, refreshRecents],
+    [activeDoc, notify, record, layoutLocked, requestFeature, ios, iosSource],
   );
 
   const handleConvert = useCallback(
     async (target: ConversionTarget) => {
       if (!activeDoc) return;
-      if (!isProFeatureAllowed(entitlement, 'cross_format_convert')) {
-        setProModalOpen(true);
-        return;
-      }
+      if (target !== activeDoc.format && !requestFeature('cross_format_convert')) return;
       try {
         setBusy(true);
         const pdfExtractedPages =
           activeDoc.payload.kind === 'pdf' && target !== 'pdf'
             ? await extractPdfPagesTextBrowser(activeDoc.payload.data.sourceBytes)
             : undefined;
-        const { bytes, extension, mimeType } = await convertDocumentToTarget(activeDoc, target, {
-          pdfExtractedPages,
-        });
+        if (target === 'pdf' && authoritative && !proof.current) {
+          setPrintOpen('application');
+          return;
+        }
+        const { bytes, extension, mimeType } = target === 'pdf' && proof.current
+          ? { bytes: proof.current.pdf, extension: 'pdf', mimeType: 'application/pdf' }
+          : await convertDocumentToTarget(activeDoc, target, { pdfExtractedPages });
         const targetName = replaceExtension(activeDoc.name, extension);
         const { savedName } = await saveBytesToDisk(targetName, bytes, {
           forceSaveAs: true,
+          protectedPath: activeDoc.nativePath,
+          protectedHandle: activeDoc.nativeHandle,
           mimeType,
         });
         notify('ok', `${savedName} 변환 완료`);
@@ -537,17 +591,27 @@ export function App() {
         setBusy(false);
       }
     },
-    [activeDoc, entitlement, notify],
+    [activeDoc, requestFeature, notify, authoritative, proof.current],
   );
 
-  const closeDoc = (id: string) => {
-    setDocs((prev) => {
-      const next = prev.filter((d) => d.id !== id);
-      if (activeId === id) {
-        setActiveId(next.length > 0 ? next[next.length - 1].id : null);
+  const closeDoc = async (id: string, discardFailed?: OpenDocument) => {
+    const doc = docs.find(d => d.id === id);
+    if (!doc || saving.current) return;
+    if (discardFailed && (discardFailed !== doc || workspace.status.get(doc) !== 'failed')) return;
+    if (doc.dirty && !discardFailed) {
+      const persisted = await flush(doc);
+      if (!live.current.includes(doc)) return;
+      if (!persisted) {
+        setActiveId(id);
+        setSidebarOpen(false);
+        return;
       }
-      return next;
-    });
+    }
+    const next = live.current.filter(d => d !== doc);
+    setDocs(current => current.filter(d => d !== doc));
+    setActiveId(current => current === id ? next.at(-1)?.id ?? null : current);
+    delete mtimeByDocIdRef.current[id];
+    iosSources.current.delete(id);
   };
 
   // Watch active native local file for external AI agent CLI/MCP modifications
@@ -582,6 +646,7 @@ export function App() {
     if (!activeDoc?.nativePath) return;
     try {
       setBusy(true);
+      if (activeDoc.dirty && !(await flush(activeDoc))) return;
       const loaded = await readNativeFilePath(activeDoc.nativePath);
       const reopened = await openDocumentFromBytes(loaded.name, loaded.bytes, {
         id: activeDoc.id,
@@ -592,7 +657,11 @@ export function App() {
       if (statInfo) {
         mtimeByDocIdRef.current[activeDoc.id] = statInfo.mtimeMs;
       }
-      setDocs((prev) => prev.map((d) => (d.id === activeDoc.id ? reopened : d)));
+      if (!live.current.includes(activeDoc)) return;
+      const stored = await record(activeDoc, { id: activeDoc.id, name: reopened.name, format: reopened.format,
+        updatedAt: Date.now(), bytes: loaded.bytes, fileSize: loaded.bytes.byteLength });
+      if (activeDoc.dirty && !stored) return;
+      setDocs(prev => prev.map(d => d === activeDoc ? reopened : d));
       setExternalChangedId(null);
       notify(
         'ok',
@@ -605,39 +674,13 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [activeDoc, notify]);
-
-  // Debounced IndexedDB autosave for dirty documents so reloads never lose edits
-  useEffect(() => {
-    if (!activeDoc || !activeDoc.dirty) return;
-    setAutosaveStatus('idle');
-    const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          const { bytes, actualFormat } = await serializeDocumentToBytes(activeDoc);
-          await saveWorkspaceDoc({
-            id: activeDoc.id,
-            name: activeDoc.name,
-            format: actualFormat,
-            bytes,
-            updatedAt: Date.now(),
-            fileSize: bytes.byteLength,
-          });
-          setAutosaveStatus('saved');
-          void refreshRecents();
-        } catch {
-          // Non-fatal
-        }
-      })();
-    }, 2500);
-    return () => clearTimeout(timer);
-  }, [activeDoc, refreshRecents]);
+  }, [activeDoc, notify, flush, live, record]);
 
   // Expose live structured Agent Automation Bridge on window.__OPENDOCS_AGENT__
   useEffect(() => {
     const win = window as unknown as Record<string, unknown>;
     win.__OPENDOCS_AGENT__ = {
-      version: '0.1.1',
+      version: '0.2.0',
       listTabs: () =>
         docs.map((d) => ({
           id: d.id,
@@ -648,15 +691,18 @@ export function App() {
         })),
       selectTab: (id: string) => setActiveId(id),
       openSample: (kind: SampleTemplateKey) => handleCreateSample(kind),
-      inspect: () => (activeDoc ? inspectDocument(activeDoc) : null),
+      inspect: () => (bridgeDoc.current ? inspectDocument(bridgeDoc.current) : null),
       read: (format: 'markdown' | 'json' | 'text' = 'markdown') =>
-        activeDoc ? readDocumentSlice(activeDoc, { format }) : null,
-      search: (query: string) => (activeDoc ? searchDocument(activeDoc, query) : []),
-      validate: () => (activeDoc ? validateDocument(activeDoc) : null),
+        bridgeDoc.current ? readDocumentSlice(bridgeDoc.current, { format }) : null,
+      search: (query: string) => (bridgeDoc.current ? searchDocument(bridgeDoc.current, query) : []),
+      validate: () => (bridgeDoc.current ? validateDocument(bridgeDoc.current) : null),
       applyOps: (ops: AgentPatchOp[]) => {
-        if (!activeDoc) throw new Error('열린 문서가 없습니다.');
-        const res = applyPatchOps(activeDoc, ops);
-        setDocs((prev) => prev.map((d) => (d.id === activeDoc.id ? res.document : d)));
+        const current = bridgeDoc.current;
+        if (!current) throw new Error('열린 문서가 없습니다.');
+        const res = applyPatchOps(current, ops);
+        // Multiple calls in one script can run before React commits its render.
+        bridgeDoc.current = res.document;
+        setDocs((prev) => prev.map((d) => (d.id === current.id ? res.document : d)));
         notify('ok', `에이전트 패치 ${res.appliedCount}건 적용`);
         return { appliedCount: res.appliedCount, log: res.log };
       },
@@ -669,8 +715,12 @@ export function App() {
   // Global keyboard shortcuts (Cmd/Ctrl + S, O, F, P)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
+      if (!(e.metaKey || e.ctrlKey) || e.isComposing || e.keyCode === 229) return;
       const key = e.key.toLowerCase();
+      if (fontOpen || printOpen || precise) {
+        if (['o', 's', 'p', 'f'].includes(key)) e.preventDefault();
+        return;
+      }
       if (key === 's') {
         e.preventDefault();
         void handleSave({ forceSaveAs: e.shiftKey });
@@ -687,7 +737,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSave, handleOpenFiles, activeDoc]);
+  }, [handleSave, handleOpenFiles, activeDoc, fontOpen, printOpen, precise]);
 
   // Drag & drop files anywhere
   const handleDrop = async (e: React.DragEvent) => {
@@ -807,9 +857,9 @@ export function App() {
             <div className="flex md:hidden items-center gap-1.5 min-w-0 ml-1">
               <FormatBadge format={activeDoc.format} compact />
               <span className="text-xs font-medium truncate">{activeDoc.name}</span>
-              {activeDoc.dirty && (
-                <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" />
-              )}
+              {activeDoc.dirty && (autosaveStatus === 'saved'
+                ? <CheckCircle2 role="img" aria-label="기기에 임시 저장됨" className="size-3.5 shrink-0 text-[var(--accent)]" />
+                : <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" />)}
             </div>
           )}
         </div>
@@ -831,6 +881,23 @@ export function App() {
                   임시 저장됨
                 </span>
               )}
+              {lockAvailable && (
+                <button type="button" data-testid="layout-lock" aria-pressed={layoutLocked}
+                  aria-label="원본 고정" onClick={toggleLayoutLock} disabled={busy || (!layoutLocked && activeDoc.dirty)}
+                  className={`toolbar-btn shrink-0 gap-1 disabled:opacity-50 ${layoutLocked?'active':''}`}
+                  title={!layoutLocked && activeDoc.dirty?'현재 편집을 저장한 뒤 다시 켤 수 있습니다.':layoutLocked?'원본 고정 중 · 배치를 바꾸려면 고정을 해제하세요.':'원본 고정 켜기'}>
+                  {layoutLocked?<LockKeyhole className="w-4 h-4"/>:<LockKeyholeOpen className="w-4 h-4"/>}
+                  <span className="hidden md:inline">{layoutLocked?'원본 고정':'고정 해제됨'}</span>
+                </button>
+              )}
+              {canUseOriginalApp && layoutLocked && (
+                <button type="button" data-testid="precise-edit" disabled={busy || (!!authoritative && !proof.current)}
+                  aria-label="정밀 편집" title="인쇄 화면에서 수정한 부분만 바뀌는지 확인하며 편집"
+                  className="toolbar-btn shrink-0 gap-1 max-sm:min-h-11"
+                  onClick={() => setPrecise({ doc: activeDoc, output: proof.current })}>
+                  <ScanText className="w-4 h-4"/><span className="hidden xl:inline">정밀 편집</span>
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="agent-drawer-toggle"
@@ -844,6 +911,21 @@ export function App() {
               <div className="hidden sm:block">
                 <ConvertMenu doc={activeDoc} disabled={busy} onSelect={(t) => void handleConvert(t)} />
               </div>
+              {(canUseOriginalApp || compareEdits) && (
+                <div className="hidden lg:block">
+                  <button type="button" data-testid={compareEdits ? 'compare-edits' : 'original-render-btn'} className="toolbar-btn gap-1"
+                    onClick={() => setPrintOpen(compareEdits ? 'compare' : 'application')}
+                    title={compareEdits ? '이 기기에서 마지막 저장본과 편집본 비교' : '원본 앱에서 출력하거나 출력 파일 열기'}>
+                    {compareEdits ? <><Columns2 size={16} />양식 비교</> : <><FileOutput size={16} />원본 앱</>}
+                  </button>
+                </div>
+              )}
+              {proof.pin && !proof.pin.visible && (
+                <button type="button" data-testid="show-output" className="toolbar-btn gap-1 hidden sm:flex"
+                  onClick={proof.toggle} title="고정한 출력 보기">
+                  <FileOutput size={15}/><span className="hidden lg:inline">출력 보기</span>
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="print-modal-btn"
@@ -862,15 +944,15 @@ export function App() {
                 title="저장 (Cmd/Ctrl+S)"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>저장</span>
+                <span>{ios && !(iosSource && activeDoc.dirty) ? '파일에 저장' : '저장'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => void handleSave({ forceSaveAs: true })}
                 disabled={busy}
                 className="toolbar-icon-btn mobile-desktop-action"
-                title="다른 이름으로 저장 (Cmd/Ctrl+Shift+S)"
-                aria-label="다른 이름으로 저장"
+                title={ios ? '사본 저장' : '다른 이름으로 저장 (Cmd/Ctrl+Shift+S)'}
+                aria-label={ios ? '사본 저장' : '다른 이름으로 저장'}
               >
                 <SaveAll className="w-4 h-4" />
               </button>
@@ -1026,7 +1108,7 @@ export function App() {
                 {recentDocs.length > 0 && (
                   <div>
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] px-1.5 mb-1.5">
-                      최근 저장됨
+                      최근 문서
                     </div>
                     <div className="space-y-0.5">
                       {recentDocs.slice(0, 8).map((rec) => (
@@ -1038,6 +1120,7 @@ export function App() {
                         >
                           <FormatBadge format={rec.format} compact />
                           <span className="truncate">{rec.name}</span>
+                          {rec.draft && <span className="shrink-0 text-[var(--accent)]">복구</span>}
                         </button>
                       ))}
                     </div>
@@ -1061,6 +1144,10 @@ export function App() {
                     </span>
                   </button>
                 )}
+                <button type="button" onClick={() => { setSidebarOpen(false); setFontOpen(true); }}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 min-h-9 max-sm:min-h-11 rounded-md text-xs hover:bg-[var(--surface-muted)]">
+                  <Type size={15} />문서 글꼴
+                </button>
                 <button
                   type="button"
                   onClick={() => setLicenseOpen(true)}
@@ -1075,7 +1162,7 @@ export function App() {
         )}
 
         {/* Active Editor Surface or Welcome Screen */}
-        <main className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+        <main className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden ${proof.pin?.visible ? 'max-lg:invisible' : ''}`}>
           {activeDoc && externalChangedId === activeDoc.id && (
             <div className="flex items-center justify-between gap-3 px-4 py-2 text-xs bg-amber-50 dark:bg-amber-950/40 border-b border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 shrink-0">
               <span>외부(AI 에이전트 CLI/MCP 등)에서 이 파일이 수정되었습니다.</span>
@@ -1097,6 +1184,27 @@ export function App() {
               </div>
             </div>
           )}
+          {failedDraft && (
+            <div role="alert" data-testid="draft-error" className="flex flex-wrap items-center gap-x-3 shrink-0 border-b border-amber-400 bg-amber-50 text-amber-950 px-3 py-1 text-xs">
+              <p className="min-w-36 flex-1 py-1">임시 저장 실패. {failedDraft === activeDoc
+                ? workspace.draftIssue(failedDraft) ?? '이 탭을 닫기 전에 파일로 저장해 주세요.'
+                : '다른 탭에 저장되지 않은 내용이 있습니다.'}</p>
+              {failedDraft === activeDoc ?
+                <button className="min-h-10 font-semibold" onClick={() => void handleSave({ forceSaveAs: true })}>다른 이름으로 저장</button> :
+                <button className="min-h-10 font-semibold" onClick={() => setActiveId(failedDraft.id)}>해당 탭 열기</button>}
+              <button className="min-h-10 font-semibold" onClick={() => void flush(failedDraft)}>재시도</button>
+              {failedDraft === activeDoc && <button className="min-h-10" onClick={() => {
+                setClosing(failedDraft);
+                discard.current?.showModal();
+              }}>변경 버리기</button>}
+            </div>
+          )}
+          {workspace.error && (
+            <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-amber-400 bg-amber-50 text-amber-950 px-3 text-xs">
+              <p className="flex-1 py-2">{workspace.error}</p>
+              <button className="size-11 grid place-items-center" aria-label="저장소 알림 닫기" onClick={() => workspace.setError('')}><X className="w-4 h-4" /></button>
+            </div>
+          )}
           {openError && activeDoc && (
             <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950 text-rose-900 dark:text-rose-100 px-3 py-1">
               <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -1112,8 +1220,10 @@ export function App() {
               openError={openError}
               onPickFiles={() => void handleOpenFiles()}
               onCreateSample={(kind) => void handleCreateSample(kind)}
-              onOpenRecent={(rec) => void handleOpenRecent(rec)}
-              onDeleteRecent={(id) => void handleDeleteRecent(id)}
+              prefs={workspace.prefs}
+              onPreferences={workspace.updatePreferences}
+              onOpenRecent={(rec, version) => void handleOpenRecent(rec, version)}
+              onDeleteRecent={workspace.remove}
             />
           ) : (
             <Suspense
@@ -1139,7 +1249,8 @@ export function App() {
                   format={activeDoc.format}
                   model={activeDoc.payload.data}
                   dirty={activeDoc.dirty}
-                  protectOriginal={activeDoc.protectOriginalOverwrite}
+                  onFormModeChange={formMode=>setDocs(list=>list.map(d=>d.id===activeDoc.id && d.payload.kind==='rich'
+                    ? {...d,payload:{kind:'rich',data:{...d.payload.data,formMode,layoutLocked:formMode || d.payload.data.layoutLocked}}} : d))}
                   onChange={(data) => updateActivePayload({ kind: 'rich', data })}
                   onExportFormat={(target) => void handleSave({ targetFormat: target })}
                   findOpen={findOpen}
@@ -1170,6 +1281,7 @@ export function App() {
                 />
               ) : (
                 <PdfEditor
+                  requestAdvancedTools={() => requestFeature('pdf_signature_and_extract')}
                   docId={activeDoc.id}
                   docName={activeDoc.name}
                   model={activeDoc.payload.data}
@@ -1181,6 +1293,11 @@ export function App() {
             </Suspense>
           )}
         </main>
+        {activeDoc && proof.pin?.visible && (
+          <OutputPane key={activeDoc.id} control={proof} onChoose={() => setPrintOpen('application')}
+            onEdit={layoutLocked && !busy ? page => setPrecise({ doc: activeDoc, page, output: proof.current }) : undefined}
+            onCompare={() => setPrintOpen('pair')} />
+        )}
       </div>
 
       {/* Mobile Bottom Quick-Action Bar */}
@@ -1192,7 +1309,10 @@ export function App() {
         >
           <button
             type="button"
-            onClick={() => setFindOpen((v) => !v)}
+            onClick={() => {
+              if (proof.pin?.visible) proof.toggle();
+              setFindOpen(v => !v);
+            }}
             aria-pressed={findOpen}
             className={`mobile-action-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] ${
               findOpen ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-secondary)]'
@@ -1211,15 +1331,22 @@ export function App() {
             <Printer className="w-4 h-4" />
             <span>인쇄/PDF</span>
           </button>
+          {(canUseOriginalApp || compareEdits) && (
+            <button type="button" onClick={() => proof.pin ? proof.toggle() : setPrintOpen(compareEdits ? 'compare' : 'application')}
+              className="mobile-action-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] text-[var(--text-secondary)]">
+              {compareEdits ? <Columns2 size={16} /> : <FileOutput size={16} />}
+              <span>{proof.pin ? (proof.pin.visible ? '편집으로' : '출력 보기') : compareEdits ? '양식 비교' : '원본 앱'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleSave({ forceSaveAs: true })}
             disabled={busy}
             className="mobile-action-btn flex-1 flex flex-col items-center justify-center gap-0.5 text-[11px] text-[var(--text-secondary)] disabled:opacity-40"
-            title="다른 이름으로 저장"
+            title={ios ? '사본 저장' : '다른 이름으로 저장'}
           >
             <SaveAll className="w-4 h-4" />
-            <span>다른 이름</span>
+            <span>{ios ? '사본 저장' : '다른 이름'}</span>
           </button>
           <button
             type="button"
@@ -1237,6 +1364,46 @@ export function App() {
         </nav>
       )}
 
+      {iosSource && <dialog key={activeId} ref={saveChoice} aria-labelledby="ios-save-title" aria-describedby="ios-save-detail"
+        className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl bg-[var(--surface)] p-5 text-sm text-[var(--text-primary)] backdrop:bg-black/40">
+        <h2 id="ios-save-title" className="font-semibold text-base">어디에 저장할까요?</h2>
+        <p id="ios-save-detail" className="my-3 break-words">원본을 바꾸려면 파일 앱에서 ‘{iosSource.name}’을 다시 선택하세요. 열었을 때와 내용이 같을 때만 저장합니다.</p>
+        <button type="button" className="block min-h-11 w-full rounded-lg bg-[var(--accent)] text-white font-semibold"
+          onClick={() => { saveChoice.current?.close(); void handleSave({ forceSaveAs: true }); }}>사본 저장</button>
+        <button type="button" className="block min-h-11 w-full font-semibold"
+          onClick={() => { saveChoice.current?.close(); void handleSave({ updateOriginal: true }); }}>원본 선택 후 저장</button>
+        <button type="button" className="block min-h-11 w-full text-[var(--text-secondary)]"
+          onClick={() => saveChoice.current?.close()}>취소</button>
+      </dialog>}
+
+      <dialog ref={discard} aria-labelledby="discard-title" onClose={() => setClosing(undefined)}
+        className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl bg-[var(--surface)] p-5 text-sm text-[var(--text-primary)] backdrop:bg-black/40">
+        <h2 className="font-semibold" id="discard-title">저장하지 않고 닫을까요?</h2>
+        <p className="mt-3 break-words">‘{closing?.name}’의 마지막 저장 이후 변경사항은 복구할 수 없습니다.</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button className="toolbar-btn min-h-11" onClick={() => discard.current?.close()}>계속 편집</button>
+          <button className="min-h-11 px-3 rounded bg-rose-700 text-white" onClick={() => {
+            if (closing) void closeDoc(closing.id, closing);
+            discard.current?.close();
+          }}>저장하지 않고 닫기</button>
+        </div>
+      </dialog>
+
+      {copyRequest && copyRequest.id === activeDoc?.id && (
+        <div className="fixed inset-0 z-[120] bg-black/35 flex items-center justify-center p-4">
+          <div role="alertdialog" aria-modal="true" aria-labelledby="conversion-title" className="p-5 w-full max-w-md rounded-xl shadow-xl bg-[var(--surface)]">
+            <h2 id="conversion-title" className="font-semibold">변환 사본으로 저장할까요?</h2>
+            <p className="text-sm my-3">{copyRequest.reason} 변환하면 일부 서식이나 개체가 사라질 수 있습니다. 원본 파일과 편집 중인 탭은 변경하지 않습니다.</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" autoFocus className="toolbar-btn" onClick={()=>setCopyRequest(undefined)}>취소</button>
+              <button type="button" className="toolbar-btn" onClick={()=>{
+                setCopyRequest(undefined); void handleSave({convertCopy:true,forceSaveAs:true});
+              }}>변환 사본 저장</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Agent Inspector & Patch Drawer */}
       {activeDoc && (
         <AgentDrawer
@@ -1251,15 +1418,38 @@ export function App() {
       )}
 
       {/* Print Preview & Settings Modal */}
-      {activeDoc && (
+      {precise && activeDoc === precise.doc && (!precise.output || precise.output === proof.current) && (
+        <Suspense fallback={null}>
+          <PreciseEditor doc={activeDoc} initialPage={precise.page ?? 0}
+            output={precise.output}
+            onClose={() => setPrecise(undefined)}
+            onOpen={({ doc, source, output }) => {
+              const copy = { ...doc, name: activeDoc.name.replace(/\.[^./]+$/, '') + '-정밀편집.' + source.format,
+                nativePath: undefined, nativeHandle: undefined };
+              setPrecise(undefined);
+              if (output) proof.attach(output, copy);
+              void addOpenedDocs([copy], [source.bytes]).catch(() => notify('error', '최근 문서에 사본을 기록하지 못했습니다.'));
+            }}/>
+        </Suspense>
+      )}
+      {activeDoc && printOpen && (
         <PrintModal
-          open={printOpen}
+          key={activeDoc.id}
+          open
+          initialApplication={printOpen === 'application'}
+          initialCompare={printOpen === 'compare'}
+          paired={printOpen === 'pair'}
+          pinned={proof.current}
+          stale={!!authoritative && proof.stale}
+          beforeOutput={proof.pin?.before}
+          onPin={proof.attach}
           doc={activeDoc}
           onClose={() => setPrintOpen(false)}
         />
       )}
 
       {/* Third-Party Open Source Licenses Modal */}
+      {fontOpen && <DocumentFonts onClose={() => setFontOpen(false)} />}
       {licenseOpen && <LicenseModal onClose={() => setLicenseOpen(false)} />}
 
       {/* Drag Overlay */}
@@ -1290,6 +1480,7 @@ export function App() {
       {toast && (
         <div
           role="status"
+          data-testid="toast"
           className={`fixed right-4 z-50 flex items-center gap-2 px-3.5 py-2.5 rounded-lg border shadow-md text-xs font-medium ${
             activeDoc ? 'bottom-16 sm:bottom-4' : 'bottom-4'
           } ${

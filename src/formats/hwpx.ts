@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { anchorParagraph, nativeDocument, type ParagraphAnchor } from './nativeRich';
 import type { RichDocumentModel } from '../types/document';
 import { inspectOfficePreservedFeatures } from './officeFeatures';
 
@@ -20,6 +21,8 @@ function escapeXml(text: string): string {
 }
 
 interface HwpxCharStyle {
+  letterSpacing?: number;
+  highlight?: boolean;
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
@@ -63,6 +66,7 @@ function mimeFromExt(path: string): string {
 
 export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
   const warnings: string[] = [];
+  const anchors: ParagraphAnchor[] = [];
   const zip = await JSZip.loadAsync(bytes);
 
   const charStyles = new Map<string, HwpxCharStyle>();
@@ -154,7 +158,10 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
         monoFontIds.has(hangulFontId) ||
         monoFontIds.has(latinFontId) ||
         shadeColor === '#F4F4F5';
+      const spacing = getDirectChildren(cp, 'spacing')[0];
       charStyles.set(id, {
+        letterSpacing: Number(spacing?.getAttribute('hangul') ?? 0) * height / 10000,
+        highlight: shadeColor === '#FFFF00',
         bold,
         italic,
         underline,
@@ -216,7 +223,9 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
       .trim();
   };
 
+  let sectionIndex = 0;
   const renderParagraph = (pEl: Element): string => {
+    const anchorIndex = anchors.length;
     const paraPrId = pEl.getAttribute('paraPrIDRef') ?? '';
     const pStyle = paraStyles.get(paraPrId);
     const styleParts: string[] = [];
@@ -251,8 +260,10 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
             if (!cStyle?.monospace) allMonospace = false;
           }
           rawCodeParts.push(rawStr);
+          if (cStyle?.letterSpacing) txt = `<span style="letter-spacing: ${cStyle.letterSpacing}pt">${txt}</span>`;
           if (cStyle?.monospace) txt = `<code>${txt}</code>`;
           if (cStyle?.color) txt = `<span style="color: ${cStyle.color}">${txt}</span>`;
+          if (cStyle?.highlight) txt = `<mark>${txt}</mark>`;
           if (cStyle?.strike) txt = `<s>${txt}</s>`;
           if (cStyle?.underline) txt = `<u>${txt}</u>`;
           if (cStyle?.italic) txt = `<em>${txt}</em>`;
@@ -280,6 +291,7 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
       return '<hr />';
     }
     if (hasTextRun && allMonospace && blockExtras.length === 0) {
+      anchors.push(anchorParagraph(pEl, sectionPaths[sectionIndex], sectionIndex));
       return `<pre><code>${escapeHtml(rawCodeParts.join(''))}</code></pre>`;
     }
 
@@ -302,12 +314,14 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
             if (child.localName === 't') {
               let txt = escapeHtml(child.textContent ?? '');
               if (!txt) continue;
+              if (cStyle?.letterSpacing) txt = `<span style="letter-spacing: ${cStyle.letterSpacing}pt">${txt}</span>`;
               if (cStyle?.monospace) txt = `<code>${txt}</code>`;
               if (cStyle?.height && cStyle.height !== 1000) {
                 const pt = Math.round(cStyle.height / 10) / 10;
                 txt = `<span style="font-size: ${pt}pt">${txt}</span>`;
               }
               if (cStyle?.color) txt = `<span style="color: ${cStyle.color}">${txt}</span>`;
+              if (cStyle?.highlight) txt = `<mark>${txt}</mark>`;
               if (cStyle?.strike) txt = `<s>${txt}</s>`;
               if (cStyle?.underline) txt = `<u>${txt}</u>`;
               if (cStyle?.italic) txt = `<em>${txt}</em>`;
@@ -327,6 +341,7 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
         blockHtml = `<${tag}${pStyleAttr}>${inner}</${tag}>`;
       }
     }
+    if (blockHtml) anchors.splice(anchorIndex, 0, anchorParagraph(pEl, sectionPaths[sectionIndex], sectionIndex));
     return [blockHtml, ...blockExtras].filter(Boolean).join('\n');
   };
 
@@ -360,7 +375,8 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
   };
 
   const blocks: string[] = [];
-  for (const path of sectionPaths) {
+  for (sectionIndex = 0; sectionIndex < sectionPaths.length; sectionIndex++) {
+    const path = sectionPaths[sectionIndex];
     const sectionFile = zip.file(path);
     if (!sectionFile) continue;
     const xml = await sectionFile.async('string');
@@ -376,6 +392,7 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
 
   return {
     html: blocks.join('\n') || '<p></p>',
+    native: nativeDocument(originalCopy, anchors, blocks.join('\n') || '<p></p>'),
     headerText: headerText || undefined,
     footerText: footerText || undefined,
     warnings,
@@ -603,7 +620,7 @@ export async function serializeHwpx(
       strike: baseSpec.strike || tag === 's' || tag === 'del' || tag === 'strike',
       color: el.style?.color ? normalizeColor(el.style.color) : baseSpec.color,
       monospace: baseSpec.monospace || isCodeTag,
-      shadeColor: isCodeTag ? '#F4F4F5' : baseSpec.shadeColor,
+      shadeColor: isCodeTag ? '#F4F4F5' : tag === 'mark' ? '#FFFF00' : baseSpec.shadeColor,
     };
 
     const out: HwpxRunItem[] = [];
@@ -941,7 +958,7 @@ ${binManifestXml}
 </opf:package>`;
 
   const versionXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="0" buildNumber="0" os="1" xmlVersion="1.4" application="OpenDocs" appVersion="0.1.0"/>`;
+<hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="0" buildNumber="0" os="1" xmlVersion="1.4" application="OpenDocs" appVersion="0.2.0"/>`;
 
   // Source-preserving patch when saving back to an existing .hwpx:
   // Preserves original header.xml (fonts/styles/borders), page layout (<hp:secPr>),
@@ -1078,8 +1095,11 @@ ${binManifestXml}
   const standardA4SecPrXml =
     '<hp:secPr id="" textDirection="HORIZONTAL" spaceColumns="1134" tabStop="8000" outlineShapeIDRef="1" memoShapeIDRef="0" textVerticalWidthHead="0" masterPageCnt="0"><hp:grid lineGrid="0" charGrid="0" wonggojiFormat="0"/><hp:startNum pageStartsOn="BOTH" page="0" pic="0" tbl="0" equation="0"/><hp:visibility hideFirstHeader="0" hideFirstFooter="0" hideFirstMasterPage="0" border="SHOW_ALL" fill="SHOW_ALL" hideFirstPageNum="0" hideFirstEmptyLine="0" showLineNumber="0"/><hp:pagePr landscape="WIDELY" width="59528" height="84188" gutterType="LEFT_ONLY"><hp:margin header="4252" footer="4252" gutter="0" left="8504" right="8504" top="5669" bottom="4252"/></hp:pagePr></hp:secPr>';
 
+  // Some readers ignore section paper settings without a column definition.
+  // Only newly created documents receive this default single-column layout.
+  const singleColumn = '<hp:ctrl><hp:colPr id="" type="NEWSPAPER" layout="LEFT" colCount="1" sameSz="1" sameGap="0"/></hp:ctrl>';
   const freshSectionXml = !options?.originalBytes
-    ? sectionXml.replace(/(<hp:run\b[^>]*>)/, `$1${standardA4SecPrXml}`)
+    ? sectionXml.replace(/(<hp:run\b[^>]*>)/, `$1${standardA4SecPrXml}${singleColumn}`)
     : sectionXml;
 
   const zip = new JSZip();

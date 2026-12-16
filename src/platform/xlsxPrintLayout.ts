@@ -1,3 +1,4 @@
+import { officeOptions, prepareSheetFonts, sheetFontStack } from './documentFonts';
 import type { ViewportRange, Worksheet } from '@silurus/ooxml/xlsx';
 import { parseRangeRef } from '../formats/spreadsheet';
 import { readXlsxPrintSettings, type XlsxPrintSettings } from '../formats/xlsxInPlace';
@@ -104,11 +105,11 @@ function areaRanges(refs: string[]): Area[] {
   });
 }
 
-function sheetGeometry(ws: Worksheet, ctx: CanvasRenderingContext2D): Geometry {
+export function sheetGeometry(ws: Worksheet, ctx: CanvasRenderingContext2D): Geometry {
   const family = (ws.defaultFontFamily || 'Calibri').replace(/["\\\n\r]/g, '');
   const fontSize = ws.defaultFontSize || 11;
   // Match the headless renderer's digit-width conversion and local font fallback.
-  ctx.font = `${ws.defaultFontItalic ? 'italic ' : ''}${ws.defaultFontBold ? 'bold ' : ''}${fontSize}pt "${family}", Arial, Helvetica, "Liberation Sans", sans-serif`;
+  ctx.font = `${ws.defaultFontItalic ? 'italic ' : ''}${ws.defaultFontBold ? 'bold ' : ''}${fontSize}pt ${sheetFontStack(family)}`;
   const mdw = ws.defaultFontFamily && ws.defaultFontSize
     ? Math.round(Math.max(...Array.from('0123456789', (digit) => ctx.measureText(digit).width))) || 8
     : 8;
@@ -283,11 +284,35 @@ function planArea(area: Area, ws: Worksheet, sheet: number, geo: Geometry, setti
   return pages;
 }
 
-export async function loadSpreadsheetPrintLayout(format: 'xlsx' | 'ods', bytes: Uint8Array, activeName: string | undefined, allSheets: boolean, signal?: AbortSignal, fileName = ''): Promise<OfficeLayout> {
-  const { XlsxWorkbook } = await import('@silurus/ooxml/xlsx');
+/** Print and locked saves must agree on the exact page breaks, titles and scale. */
+export function planWorksheetPages(sheet: Worksheet, index: number, geo: Geometry, opts: XlsxPrintSettings) {
+  if (opts.skip || sheet.isChartSheet || sheet.isDialogSheet) return [];
+  const explicit = areaRanges(localRefs(opts.area, sheet.name));
+  if (opts.area && !explicit.length) throw new Error('Unsupported XLSX print area');
+  const used = explicit.length ? undefined : usedArea(sheet, geo);
+  const areas = explicit.length ? explicit : used ? [used] : [];
+  const titles = titleRanges(localRefs(opts.titles, sheet.name));
+  const paper = getPaper(opts);
+  const firstNumber = flag(opts.setup.useFirstPageNumber) ? number(opts.setup.firstPageNumber, 1, 1, 32_767) : 1;
+  const pages: Page[] = [];
+  for (const area of areas) {
+    for (const page of planArea(area, sheet, index, geo, opts, paper, titles)) {
+      if (opts.headerFooter) {
+        page.headerFooter = opts.headerFooter;
+        page.pageFields = { first: pages.length === 0, page: firstNumber + pages.length };
+      }
+      pages.push(page);
+      if (pages.length > MAX_PAGES) throw new Error('XLSX print page limit exceeded');
+    }
+  }
+  return pages;
+}
+
+export async function loadSpreadsheetPrintLayout(format: 'xlsx' | 'ods', bytes: Uint8Array, activeName: string | undefined, allSheets: boolean, signal?: AbortSignal, fileName = '', now = new Date()): Promise<OfficeLayout> {
+  const { XlsxWorkbook, fontResolver } = await import('@silurus/ooxml/xlsx');
   const ods = format === 'ods' ? (await import('@silurus/ooxml-opendocument/ods')).ods : undefined;
   signal?.throwIfAborted();
-  const book = await XlsxWorkbook.load(Uint8Array.from(bytes).buffer, { ods, fonts: [], workerTimeoutMs: 15_000 });
+  const book = await XlsxWorkbook.load(Uint8Array.from(bytes).buffer, { ods, ...officeOptions(fontResolver) });
   const tileCanvas = document.createElement('canvas');
   const destroy = () => { book.destroy(); tileCanvas.width = tileCanvas.height = 0; };
   try {
@@ -303,7 +328,6 @@ export async function loadSpreadsheetPrintLayout(format: 'xlsx' | 'ods', bytes: 
     const pages: Page[] = [];
     const hiddenRows = new Map<number, Set<number>>();
     const sheetPageCounts = new Map<number, number>();
-    const now = new Date();
     const date = now.toLocaleDateString();
     const time = now.toLocaleTimeString();
     const baseName = fileName.split(/[/\\]/).at(-1) ?? '';
@@ -316,33 +340,19 @@ export async function loadSpreadsheetPrintLayout(format: 'xlsx' | 'ods', bytes: 
       const sheet = await book.getWorksheet(index);
       if (sheet.isChartSheet || sheet.isDialogSheet) continue;
       if (!opts || sheet.parseError) throw new Error('XLSX print sheet unavailable');
-      const geo = sheetGeometry(sheet, ctx);
-      const explicit = areaRanges(localRefs(opts.area, name));
-      if (opts.area && !explicit.length) throw new Error('Unsupported XLSX print area');
-      const used = explicit.length ? undefined : usedArea(sheet, geo);
-      const areas = explicit.length ? explicit : used ? [used] : [];
-      const titles = titleRanges(localRefs(opts.titles, name));
-      const paper = getPaper(opts);
-      const firstNumber = flag(opts.setup.useFirstPageNumber) ? number(opts.setup.firstPageNumber, 1, 1, 32_767) : 1;
-      const start = pages.length;
-      for (const area of areas) {
-        for (const page of planArea(area, sheet, index, geo, opts, paper, titles)) {
-          const pageInSheet = pages.length - start;
-          if (opts.headerFooter) {
-            page.headerFooter = opts.headerFooter;
-            page.pageFields = { first: pageInSheet === 0, page: firstNumber + pageInSheet };
-          }
-          pages.push(page);
-          if (pages.length > MAX_PAGES) throw new Error('XLSX print page limit exceeded');
-        }
-      }
+      await prepareSheetFonts([sheet.defaultFontFamily]);
+      const sheetPages = planWorksheetPages(sheet, index, sheetGeometry(sheet, ctx), opts);
+      pages.push(...sheetPages);
+      if (pages.length > MAX_PAGES) throw new Error('XLSX print page limit exceeded');
       hiddenRows.set(index, new Set(sheet.rows.flatMap((row) => row.hidden ? [row.index] : [])));
-      sheetPageCounts.set(index, pages.length - start);
+      sheetPageCounts.set(index, sheetPages.length);
     }
     return {
       count: pages.length,
+      hasMissingParts: () => book.partFailures.length > 0,
       pageSize: (index) => pages[index].paper,
       aspectRatio: (index) => pages[index].paper.widthPt / pages[index].paper.heightPt,
+      sheetName: (index) => pages[index].name,
       pageLabel: (index) => `${pages[index].name} · ${index + 1}쪽`,
       textRuns: (index) => index === renderedIndex ? runs : [],
       async render(canvas, index, width, dpr) {
@@ -386,7 +396,7 @@ export async function loadSpreadsheetPrintLayout(format: 'xlsx' | 'ods', bytes: 
               const endY = Math.min(tile.height, top + height);
               if (!(endX > startX && endY > startY)) return;
               textCharacters += text.length;
-              pageRuns.push({ text,
+              pageRuns.push({ text, sheetCell: { sheet: page.name, row: row - 1, col: col - 1 },
                 x: page.left + (tile.x + startX) * page.scale,
                 y: page.top + (tile.y + startY) * page.scale,
                 width: (endX - startX) * page.scale,

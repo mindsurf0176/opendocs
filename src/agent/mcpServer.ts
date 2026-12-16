@@ -22,12 +22,12 @@ import { convertDocumentToTarget, detectConversionTargetByExtension } from '../f
 import {
   getInPlaceSkipReason,
   inspectOfficePreservedFeatures,
-  patchDocxInPlace,
-  patchHwpxInPlace,
+
   patchPptxInPlace,
   patchXlsxInPlace,
 } from '../formats/inPlaceXml';
 import { createBlankPdfBytes, mergePdfBytes, splitPdfBytes } from '../formats/pdf';
+import { prepareOriginal } from '../formats/richInPlaceDiff';
 import { serializeDocx } from '../formats/docx';
 import { serializeHwpx } from '../formats/hwpx';
 import { marked } from 'marked';
@@ -100,12 +100,14 @@ export const MCP_TOOLS = [
         outputPath: { type: 'string', description: 'Optional output file path.' },
         dryRun: { type: 'boolean', description: 'Compute diff & validation without writing.' },
         backup: { type: 'boolean', description: 'Create snapshot backup before overwriting (default: true).' },
+        unlockLayout: {type:'boolean',description:'Allow layout reflow. Does not permit format conversion or lossy overwrite.'},
         allowLossyOverwrite: {
           type: 'boolean',
           description:
             'Allow overwriting an existing formatted DOCX/HWPX/PPTX/XLSX when ops require model-rebuild. Prefer outputPath instead.',
         },
-        ops: { type: 'array', items: { type: 'object' } },
+        ops: { type: 'array', items: { type: 'object' },
+          description: 'DOCX/HWPX/HWP replace_range and format_range require target and revision from inspect.summary, UTF-16 start/end and expectedText. Pass text or style. PPTX shapeId with expectedText, XLSX cell with expectedValue. PDF pdf_edit_original takes revision, target from summary.editable, expectedValue and a new string value.' },
       },
       required: ['path', 'ops'],
     },
@@ -208,6 +210,18 @@ async function loadDocFromFile(filePath: string) {
     nativePath: resolved,
   });
   return { doc, resolved, rawBytes: bytes };
+}
+
+// Separate names can still be hard links, symlinks or case variants of the same file.
+async function requireSeparateFile(source: string, output: string) {
+  const input = await stat(source);
+  const other = await stat(output).catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  });
+  if (other && input.dev === other.dev && input.ino === other.ino) {
+    throw Error('변환 사본은 원본과 다른 파일에 저장하세요.');
+  }
 }
 
 async function createBackupSnapshot(targetPath: string): Promise<string | null> {
@@ -330,33 +344,39 @@ export async function executeMcpTool(
     const { doc, resolved, rawBytes } = await loadDocFromFile(String(args.path));
     const ops = (args.ops as AgentPatchOp[]) ?? [];
     const outArg = args.outputPath ? path.resolve(String(args.outputPath)) : undefined;
+    if (outArg && outArg !== resolved) await requireSeparateFile(resolved, outArg);
     const requestedFormat = outArg ? detectFormatByExtension(outArg) ?? undefined : undefined;
     const targetFmt = requestedFormat ?? doc.format;
+    if (doc.format === 'hwp' && outArg && !['docx', 'hwpx', 'hwp'].includes(requestedFormat ?? '')) {
+      throw Error('HWP 저장 경로에는 .hwp 확장자를 사용하세요.');
+    }
+    if (targetFmt !== doc.format && !(doc.payload.kind==='rich' && ['docx','hwpx'].includes(targetFmt))) {
+      throw Error('다른 형식으로 저장하려면 convert를 사용하세요.');
+    }
+    const unlock = args.unlockLayout === true || args.allowLossyOverwrite === true;
+    if (doc.payload.kind !== 'text' && unlock) doc.payload.data.layoutLocked=false;
 
     // 1. Try lossless in-place XML patch first for existing HWPX / DOCX / PPTX / XLSX files!
     let finalBytes: Uint8Array | null = null;
-    let patchMode: 'in-place-xml' | 'model-rebuild' = 'model-rebuild';
+    let patchMode: 'in-place-xml' | 'native-hwp' | 'native-pdf' | 'model-rebuild' = 'model-rebuild';
     let inPlaceLog: string[] = [];
     let inPlaceSkipReason: string | undefined;
 
     if (targetFmt === doc.format) {
-      if (doc.format === 'hwpx') {
-        const patched = await patchHwpxInPlace(rawBytes, ops);
+      if (doc.payload.kind === 'rich') {
+        const applied = applyPatchOps(doc, ops, {planRebuild:doc.format!=='pdf'&&doc.format!=='hwp'});
+        const data = applied.document.payload;
+        const eligible = ops.every(op => ['replace_text','replace_range','format_range','set_table_cell','set_header','set_footer'].includes(op.op));
+        const patched = eligible && data.kind === 'rich' && data.data.originalBaseline ?
+          await prepareOriginal(data.data) : null;
         if (patched) {
           finalBytes = patched.bytes;
-          inPlaceLog = patched.log;
-          patchMode = 'in-place-xml';
+          inPlaceLog = applied.log;
+          if (patched.fitNote) inPlaceLog = [...inPlaceLog,patched.fitNote];
+          patchMode = doc.format === 'hwp' ? 'native-hwp' : 'in-place-xml';
         } else {
-          inPlaceSkipReason = getInPlaceSkipReason('hwpx', ops);
-        }
-      } else if (doc.format === 'docx') {
-        const patched = await patchDocxInPlace(rawBytes, ops);
-        if (patched) {
-          finalBytes = patched.bytes;
-          inPlaceLog = patched.log;
-          patchMode = 'in-place-xml';
-        } else {
-          inPlaceSkipReason = getInPlaceSkipReason('docx', ops);
+          if (doc.format === 'hwp') throw Error('원본 HWP에 반영할 수 없는 변경입니다.');
+          inPlaceSkipReason = (doc.format==='docx'||doc.format==='hwpx' ? getInPlaceSkipReason(doc.format, ops) : undefined) ?? '원본 위치 또는 서식을 보존할 수 없습니다.';
         }
       } else if (doc.format === 'pptx') {
         const patched = await patchPptxInPlace(rawBytes, ops);
@@ -383,6 +403,12 @@ export async function executeMcpTool(
       }
     }
 
+    if (finalBytes && !unlock && (doc.format==='pptx'||doc.format==='xlsx') && !Buffer.from(finalBytes).equals(Buffer.from(rawBytes))) {
+      const guard = await import('../platform/sheetSlideLayout');
+      const checked = await guard.fitOfficeLayout(doc.format,rawBytes,finalBytes);
+      finalBytes=checked.bytes;
+      if(checked.note) inPlaceLog.push(checked.note);
+    }
     // 2. Always compute edited model / diff / validation cleanly
     let editedDoc = doc;
     let actualFormat = targetFmt;
@@ -393,20 +419,30 @@ export async function executeMcpTool(
       editedDoc = await openDocumentFromBytes(path.basename(outArg ?? resolved), finalBytes, {
         forceFormat: doc.format,
       });
-      appliedCount = inPlaceLog.length;
+      appliedCount = ops.length;
       log = inPlaceLog;
     } else {
-      const applied = applyPatchOps(doc, ops);
+      const applied = applyPatchOps(doc, ops, {planRebuild:doc.format!=='pdf'&&doc.format!=='hwp'});
       editedDoc = applied.document;
       appliedCount = applied.appliedCount;
       log = applied.log;
       const unicodeFontBytes =
         editedDoc.payload.kind === 'pdf' ? await loadSystemUnicodeFontBytes() : undefined;
+      const allowRebuild = Boolean(args.dryRun || args.allowLossyOverwrite || (outArg && outArg !== resolved));
+      if (!allowRebuild && ['docx','hwpx','pptx','xlsx'].includes(doc.format)) {
+        throw Error(`원본 ${doc.format.toUpperCase()} 서식 손실 방지: ${inPlaceSkipReason ?? '원본 XML에 적용할 수 없습니다.'} --out 으로 변환 사본을 지정하세요.`);
+      }
+      if (allowRebuild && editedDoc.payload.kind !== 'text' && editedDoc.format!=='pdf') {
+        editedDoc.payload.data.layoutLocked=false;
+      }
       const serialized = await serializeDocumentToBytes(editedDoc, requestedFormat, {
-        unicodeFontBytes,
+        unicodeFontBytes, allowRebuild,
       });
       finalBytes = serialized.bytes;
       actualFormat = serialized.actualFormat;
+      if (doc.format === 'pdf' && actualFormat === 'pdf' && ops.every(op=>op.op==='pdf_edit_original')) {
+        patchMode = 'native-pdf';
+      }
     }
 
     const diff = diffDocuments(doc, editedDoc);
@@ -420,6 +456,8 @@ export async function executeMcpTool(
     }
 
     const warnings: string[] = [];
+    if (actualFormat!==doc.format) warnings.push('요청한 형식으로 변환한 사본의 쪽 배치를 확인하세요.');
+    if (unlock) warnings.push('원본 배치 검사를 해제했습니다.');
     let lostFeatures: string[] = [];
     if (
       (doc.format === 'xlsx' ||
@@ -458,6 +496,10 @@ export async function executeMcpTool(
 
     let backupPath: string | null = null;
     if (!args.dryRun) {
+      if (savedPath !== resolved) await requireSeparateFile(resolved, savedPath);
+      if (savedPath === resolved && !Buffer.from(rawBytes).equals(await readFile(resolved))) {
+        throw Error('처리 중 원본 파일이 바뀌었습니다. 다시 조회하세요.');
+      }
       if (args.backup !== false) {
         backupPath = await createBackupSnapshot(savedPath);
       }
@@ -529,6 +571,7 @@ export async function executeMcpTool(
   if (name === 'opendocs_convert') {
     const { doc, rawBytes } = await loadDocFromFile(String(args.inputPath));
     const outPath = path.resolve(String(args.outputPath));
+    await requireSeparateFile(path.resolve(String(args.inputPath)), outPath);
     const target = detectConversionTargetByExtension(outPath);
     if (!target) {
       throw new Error(`출력 파일 확장자를 인식할 수 없습니다: ${outPath}`);
@@ -647,7 +690,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'opendocs', version: '0.1.1' },
+        serverInfo: { name: 'opendocs', version: '0.2.0' },
       },
     };
   }

@@ -175,7 +175,7 @@ for (const format of ['hwp', 'hwpx'] as const) {
     await page.keyboard.type(' Added');
     const edited = await openPrint(page);
     const source = edited.modal.getByLabel('인쇄 기준');
-    await expect(source).toHaveValue('editor');
+    await expect(source).toHaveValue('layout');
     await expect.poll(async () => (await edited.frame.locator('.hangul-print-page svg').textContent())?.replace(/\s/g, '')).toContain('Added');
     await source.selectOption('original');
     await expect(page.getByTestId('print-confirm-btn')).toBeEnabled();
@@ -229,6 +229,8 @@ test('PDF prints original crop and rotation, with separate editor paper settings
     await writeFile(info.outputPath('pdf-print.pdf'), bytes);
   }
   await modal.getByRole('button', { name: '인쇄 창 닫기' }).click();
+  await expect(page.getByTitle('90° 회전')).toBeDisabled();
+  await page.getByTestId('layout-lock').click();
   await page.getByTitle('90° 회전').click();
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: '다른 이름으로 저장', exact: true }).first().click();

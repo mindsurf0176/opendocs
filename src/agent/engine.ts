@@ -12,9 +12,14 @@ import type {
   WorkbookModel,
 } from '../types/document';
 import { getFormatMeta } from '../formats/registry';
+import {editPdfOriginal,type PdfOriginalEdit} from '../formats/pdfOriginal';
+import type { NativeCommand } from '../formats/nativeRich';
+import { applyRange, applyNamedEdit } from '../formats/nativeProjection';
+import { recordSlideText, resolveSlideElement } from '../formats/pptxAnchors';
 import {
   cellKey,
   colIndexToLetter,
+  editSheetCell,
   evaluateCellValue,
   parseCellRef,
   parseRangeRef,
@@ -29,6 +34,7 @@ export { richHtmlToMarkdown };
 // ============================================================================
 
 export type AgentPatchOp =
+  | NativeCommand
   // Rich docs (DOCX / HWPX / HWP) + Text + PPTX
   | { op: 'replace_text'; find: string; replace: string; all?: boolean; slide?: number }
   // Rich docs (DOCX / HWPX / HWP)
@@ -45,6 +51,7 @@ export type AgentPatchOp =
       sheet?: string | number;
       cell: string;
       value: string;
+      expectedValue?: string;
       style?: SheetCellStyle;
     }
   | { op: 'set_range'; sheet?: string | number; start: string; values: string[][] }
@@ -56,6 +63,9 @@ export type AgentPatchOp =
       slide: number; // 1-based
       elementId?: string;
       elementIndex?: number;
+      shapeId?: string;
+      range?: { start: number; end: number };
+      expectedText?: string;
       text?: string;
       x?: number;
       y?: number;
@@ -66,9 +76,11 @@ export type AgentPatchOp =
     }
   | { op: 'add_slide'; title: string; body?: string; notes?: string; background?: string }
   | { op: 'set_slide_notes'; slide: number; notes: string }
-  | { op: 'set_slide_table_cell'; slide: number; elementIndex: number; row: number; col: number; text: string }
+  | { op: 'set_slide_table_cell'; slide: number; elementIndex?: number; shapeId?: string;
+      row: number; col: number; text: string; expectedText?: string; range?: { start: number; end: number } }
   | { op: 'delete_slide'; slide: number }
   // PDF
+  | PdfOriginalEdit
   | { op: 'pdf_add_text'; page: number; x: number; y: number; text: string; fontSize?: number; color?: string }
   | { op: 'pdf_add_whiteout'; page: number; x: number; y: number; w: number; h: number; text?: string; color?: string }
   | { op: 'pdf_add_highlight'; page: number; x: number; y: number; w: number; h: number; color?: string }
@@ -186,7 +198,7 @@ export function extractRichBlocks(html: string): RichBlockSummary[] {
 function resolveSheetIndex(wb: WorkbookModel, selector?: string | number): number {
   if (selector === undefined) return wb.activeSheetIndex;
   if (typeof selector === 'number') {
-    if (selector < 0 || selector >= wb.sheets.length) {
+    if (!Number.isInteger(selector) || selector < 0 || selector >= wb.sheets.length) {
       throw new Error(`시트 인덱스 범위 초과: ${selector}`);
     }
     return selector;
@@ -225,6 +237,8 @@ export function inspectDocument(doc: OpenDocument): DocumentInspection {
 
   if (doc.payload.kind === 'rich') {
     const blocks = extractRichBlocks(doc.payload.data.html);
+    const {native,html} = doc.payload.data;
+    const connected = native && !native.unsupported && native.projection === html;
     return {
       name: doc.name,
       format: doc.format,
@@ -235,7 +249,12 @@ export function inspectDocument(doc: OpenDocument): DocumentInspection {
         tableCount: blocks.filter((b) => b.tag === 'table').length,
         headerText: doc.payload.data.headerText ?? null,
         footerText: doc.payload.data.footerText ?? null,
-        sourcePreservingReady: Boolean(doc.payload.data.originalBytes),
+        layoutLocked:doc.payload.data.layoutLocked,
+        sourcePreservingReady: Boolean(connected),
+        revision: connected ? native.revision : undefined,
+        anchors: connected ? native.paragraphs.map(p => ({
+          target:p.id, preview:p.text.slice(0,80), length:p.text.length, cell:p.cell, locked:p.locked,
+        })) : undefined,
         preservedFeatures: doc.payload.data.preservedFeatures ?? [],
       },
       outline: blocks,
@@ -275,6 +294,7 @@ export function inspectDocument(doc: OpenDocument): DocumentInspection {
       summary: {
         sheetCount: wb.sheets.length,
         activeSheetIndex: wb.activeSheetIndex,
+        layoutLocked:wb.layoutLocked,
         sourcePreservingReady: Boolean(wb.originalBytes),
         preservedFeatures: wb.preservedFeatures ?? [],
       },
@@ -292,16 +312,19 @@ export function inspectDocument(doc: OpenDocument): DocumentInspection {
       summary: {
         aspectRatio: pres.aspectRatio,
         slideCount: pres.slides.length,
+        layoutLocked:pres.layoutLocked,
         sourcePreservingReady: Boolean(pres.originalBytes),
         preservedFeatures: pres.preservedFeatures ?? [],
       },
       outline: pres.slides.map((s, idx) => ({
         slide: idx + 1,
+        sourcePath: s.sourcePath,
         background: s.background,
         notes: s.notes,
         elements: s.elements.map((el, eIdx) => ({
           index: eIdx,
           id: el.id,
+          shapeId: el.shapeId,
           type: el.type,
           text: el.text?.slice(0, 120),
           rows: el.tableRows?.length,
@@ -320,6 +343,8 @@ export function inspectDocument(doc: OpenDocument): DocumentInspection {
     fileSize: doc.fileSize,
     summary: {
       pageCount: pdf.pages.length,
+      revision:pdf.original?.revision,layoutLocked:pdf.layoutLocked,
+      editable:pdf.original?.items.map(i=>({...i,value:pdf.replacements?.[i.target]??i.value})),
       annotationCount: pdf.annotations.length,
     },
     outline: pdf.pages.map((p, idx) => ({
@@ -554,13 +579,33 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchApplyResult {
+function changesStructure(op: AgentPatchOp) {
+  switch (op.op) {
+    case 'set_cell': return !!op.style;
+    case 'set_slide_element':
+      return [op.x,op.y,op.w,op.h,op.fontSize,op.color].some(value=>value!==undefined);
+    case 'set_block': case 'insert_block': case 'delete_block': case 'add_table_row':
+    case 'set_header': case 'set_footer':
+    case 'merge_cells': case 'add_sheet': case 'add_slide': case 'delete_slide':
+    case 'pdf_rotate_page': case 'pdf_insert_blank_page': case 'pdf_delete_page':
+      return true;
+    default: return false;
+  }
+}
+
+export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[], options?:{planRebuild?:boolean}): PatchApplyResult {
+  if (!options?.planRebuild && doc.payload.kind!=='text' && doc.payload.data.layoutLocked && ops.some(changesStructure)) {
+    throw Error('원본 고정 중에는 구조나 배치를 바꿀 수 없습니다. 고정을 해제한 뒤 다시 시도하세요.');
+  }
   let nextDoc: OpenDocument = {
     ...doc,
     dirty: true,
     updatedAt: Date.now(),
   };
   const log: string[] = [];
+  // Each batch refers to one inspected snapshot. Positions and expected text are
+  // always checked against the results of earlier operations in the same batch.
+  const batchRevision = doc.payload.kind === 'rich' ? doc.payload.data.native?.revision : undefined;
 
   for (const op of ops) {
     // --- TEXT / CODE / MARKDOWN / JSON ---
@@ -591,8 +636,24 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
 
     // --- RICH DOC (DOCX / HWPX / HWP) ---
     if (nextDoc.payload.kind === 'rich') {
-      const data: RichDocumentModel = { ...nextDoc.payload.data };
-      if (op.op === 'set_header') {
+      let data: RichDocumentModel = { ...nextDoc.payload.data };
+      if (data.formMode && !['set_table_cell','replace_range','format_range'].includes(op.op)) {
+        throw Error('양식 작성 중에는 표의 입력 칸만 변경할 수 있습니다.');
+      }
+      const named = op.op === 'set_table_cell' || op.op === 'replace_text' ? applyNamedEdit(data,op) : null;
+      if (op.op === 'replace_range' || op.op === 'format_range') {
+        const revision = batchRevision && op.revision === batchRevision && data.native
+          ? data.native.revision : op.revision;
+        data = applyRange(data, { ...op, revision });
+        log.push(op.op+' '+op.target+' ['+op.start+','+op.end+')');
+      } else if (named) {
+        log.push(op.op+' '+(named === data ? 'no match':'updated'));
+        data = named;
+      } else if (data.formMode) {
+        throw Error('양식 작성 중에는 표 구조를 변경할 수 없습니다.');
+      } else if (data.layoutLocked && !options?.planRebuild) {
+        throw Error('원본 문단 주소를 확인할 수 없어 변경하지 않았습니다.');
+      } else if (op.op === 'set_header') {
         data.headerText = op.text;
         log.push(`set_header: "${op.text}"`);
       } else if (op.op === 'set_footer') {
@@ -653,7 +714,7 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
         const tables = Array.from(dom.body.querySelectorAll('table'));
         const tbl = tables[op.tableIndex];
         if (!tbl) throw new Error(`표 인덱스 범위 초과: ${op.tableIndex}`);
-        const tr = tbl.querySelectorAll('tr')[op.row];
+        const tr = tbl.rows[op.row];
         if (!tr) throw new Error(`행 인덱스 범위 초과: ${op.row}`);
         const cells = Array.from(tr.children).filter(
           (c) => c.tagName.toLowerCase() === 'td' || c.tagName.toLowerCase() === 'th',
@@ -681,6 +742,9 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
       } else {
         throw new Error(`리치 문서에서 지원하지 않는 연산입니다: ${op.op}`);
       }
+      if (data.native && data.native.projection !== data.html && !data.native.unsupported) {
+        data.native = { ...data.native, unsupported: '원본에 적용할 수 없는 문서 구조 변경입니다.' };
+      }
       nextDoc = { ...nextDoc, payload: { kind: 'rich', data } };
       continue;
     }
@@ -701,13 +765,7 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
         const ref = parseCellRef(op.cell);
         if (!ref) throw new Error(`잘못된 셀 좌표: ${op.cell}`);
         const sheet = wb.sheets[sIdx];
-        const k = cellKey(ref.row, ref.col);
-        sheet.cells[k] = {
-          raw: op.value,
-          style: op.style ? { ...sheet.cells[k]?.style, ...op.style } : sheet.cells[k]?.style,
-        };
-        sheet.rowCount = Math.max(sheet.rowCount, ref.row + 5);
-        sheet.colCount = Math.max(sheet.colCount, ref.col + 3);
+        editSheetCell(sheet, ref.row, ref.col, op.value, op.expectedValue, op.style);
         log.push(`set_cell ${sheet.name}!${op.cell} = ${op.value}`);
       } else if (op.op === 'set_range') {
         const sIdx = resolveSheetIndex(wb, op.sheet);
@@ -718,9 +776,7 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
           rowVals.forEach((val, cOff) => {
             const r = start.row + rOff;
             const c = start.col + cOff;
-            sheet.cells[cellKey(r, c)] = { ...sheet.cells[cellKey(r, c)], raw: val };
-            sheet.rowCount = Math.max(sheet.rowCount, r + 5);
-            sheet.colCount = Math.max(sheet.colCount, c + 3);
+            editSheetCell(sheet, r, c, val);
           });
         });
         log.push(`set_range ${sheet.name}!${op.start} (${op.values.length} rows)`);
@@ -751,6 +807,7 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
     if (nextDoc.payload.kind === 'presentation') {
       const pres: PresentationModel = {
         ...nextDoc.payload.data,
+        inPlaceLayoutPatched: false,
         slides: nextDoc.payload.data.slides.map((s) => ({
           ...s,
           elements: s.elements.map((el) => ({
@@ -761,31 +818,29 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
       };
 
       if (op.op === 'replace_text') {
+        if (!op.find) throw new Error('찾을 텍스트가 비어 있습니다.');
+        if (op.slide !== undefined && !pres.slides[op.slide - 1]) throw new Error('슬라이드 번호가 올바르지 않습니다.');
         const regex = new RegExp(escapeRegExp(op.find), op.all === false ? '' : 'g');
         let count = 0;
+        const replace = (text: string) => {
+          if (op.all === false && count) return text;
+          return text.replace(regex, () => { count++; return op.replace; });
+        };
         pres.slides.forEach((s, idx) => {
           if (op.slide !== undefined && idx + 1 !== op.slide) return;
           s.elements.forEach((el) => {
-            if (el.text && el.text.includes(op.find)) {
-              el.text = el.text.replace(regex, op.replace);
-              count++;
-            }
+            if (el.text) el.text = replace(el.text);
+            if (el.tableRows) el.tableRows = el.tableRows.map((row) => row.map(replace));
           });
-          if (s.notes.includes(op.find)) {
-            s.notes = s.notes.replace(regex, op.replace);
-            count++;
-          }
+          s.notes = replace(s.notes);
         });
-        log.push(`replace_text: ${count} slide element(s) updated`);
+        log.push(`replace_text: ${count} hit(s)`);
       } else if (op.op === 'set_slide_element') {
         const slide = pres.slides[op.slide - 1];
         if (!slide) throw new Error(`슬라이드 번호 범위 초과: ${op.slide}`);
-        const el =
-          op.elementId !== undefined
-            ? slide.elements.find((e) => e.id === op.elementId)
-            : slide.elements[op.elementIndex ?? 0];
-        if (!el) throw new Error(`슬라이드 요소를 찾을 수 없습니다.`);
-        if (op.text !== undefined) el.text = op.text;
+        const el = resolveSlideElement(slide, op);
+        if (op.text !== undefined) el.text = recordSlideText(pres, slide, el, { ...op, text: op.text });
+        else if (op.range || op.expectedText !== undefined) throw new Error('바꿀 텍스트가 필요합니다.');
         if (op.x !== undefined) el.x = op.x;
         if (op.y !== undefined) el.y = op.y;
         if (op.w !== undefined) el.w = op.w;
@@ -839,12 +894,13 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
         log.push(`set_slide_notes slide:${op.slide}`);
       } else if (op.op === 'set_slide_table_cell') {
         const slide = pres.slides[op.slide - 1];
-        const el = slide?.elements[op.elementIndex];
-        if (!el || el.type !== 'table' || !el.tableRows?.[op.row]) {
+        if (!slide) throw new Error(`슬라이드 번호 범위 초과: ${op.slide}`);
+        const el = resolveSlideElement(slide, op);
+        if (el.tableRows?.[op.row]?.[op.col] === undefined) {
           throw new Error(`슬라이드 표 셀을 찾을 수 없습니다.`);
         }
-        el.tableRows[op.row][op.col] = op.text;
-        log.push(`set_slide_table_cell slide:${op.slide}#${op.elementIndex}[${op.row},${op.col}]`);
+        el.tableRows[op.row][op.col] = recordSlideText(pres, slide, el, op);
+        log.push(`set_slide_table_cell slide:${op.slide}#${el.id}[${op.row},${op.col}]`);
       } else if (op.op === 'delete_slide') {
         if (pres.slides.length <= 1) throw new Error('마지막 슬라이드는 삭제할 수 없습니다.');
         if (op.slide < 1 || op.slide > pres.slides.length) {
@@ -874,7 +930,10 @@ export function applyPatchOps(doc: OpenDocument, ops: AgentPatchOp[]): PatchAppl
         return p;
       };
 
-      if (op.op === 'pdf_add_text') {
+      if (op.op === 'pdf_edit_original') {
+        Object.assign(pdf,editPdfOriginal(pdf,op));
+        log.push('pdf_edit_original '+op.target);
+      } else if (op.op === 'pdf_add_text') {
         const page = getPage(op.page);
         const annot: PdfAnnotation = {
           id: `annot-${Date.now().toString(36)}-${pdf.annotations.length}`,
@@ -979,14 +1038,26 @@ export function diffDocuments(docA: OpenDocument, docB: OpenDocument): DocumentD
         after: docB.payload.data.footerText ?? '',
       });
     }
-    const blocksA = extractRichBlocks(docA.payload.data.html);
-    const blocksB = extractRichBlocks(docB.payload.data.html);
+    // Inspect summaries deliberately truncate text. A diff must use the full
+    // block, including formatting-only changes after the first 120 characters.
+    const blocksA = parseRichBody(docA.payload.data.html).body.children;
+    const blocksB = parseRichBody(docB.payload.data.html).body.children;
+    const formatting = (block?: Element) => {
+      if (!block) return '';
+      const copy = block.cloneNode(true) as Element;
+      for (const image of Array.from(copy.querySelectorAll('img'))) image.removeAttribute('src');
+      return copy.outerHTML;
+    };
     const maxLen = Math.max(blocksA.length, blocksB.length);
     for (let i = 0; i < maxLen; i++) {
-      const a = blocksA[i]?.text ?? '';
-      const b = blocksB[i]?.text ?? '';
+      const a = blocksA[i]?.textContent ?? '';
+      const b = blocksB[i]?.textContent ?? '';
       if (a !== b) {
         changes.push({ location: `block:${i}`, before: a, after: b });
+      } else if (!blocksA[i]?.isEqualNode(blocksB[i] ?? null)) {
+        const before = formatting(blocksA[i]);
+        const after = formatting(blocksB[i]);
+        if (before !== after) changes.push({ location: `block:${i}:format`, before, after });
       }
     }
   } else if (docA.payload.kind === 'spreadsheet' && docB.payload.kind === 'spreadsheet') {
@@ -1018,8 +1089,8 @@ export function diffDocuments(docA: OpenDocument, docB: OpenDocument): DocumentD
     for (let i = 0; i < maxS; i++) {
       const sa = docA.payload.data.slides[i];
       const sb = docB.payload.data.slides[i];
-      const ta = sa ? sa.elements.map((e) => e.text ?? '').join(' | ') : '(없음)';
-      const tb = sb ? sb.elements.map((e) => e.text ?? '').join(' | ') : '(없음)';
+      const ta = sa ? sa.elements.map((e) => e.tableRows?.flat().join(' | ') ?? e.text ?? '').join(' | ') : '(없음)';
+      const tb = sb ? sb.elements.map((e) => e.tableRows?.flat().join(' | ') ?? e.text ?? '').join(' | ') : '(없음)';
       if (ta !== tb) changes.push({ location: `slide:${i + 1}`, before: ta, after: tb });
       if ((sa?.notes ?? '') !== (sb?.notes ?? '')) {
         changes.push({
@@ -1030,6 +1101,14 @@ export function diffDocuments(docA: OpenDocument, docB: OpenDocument): DocumentD
       }
     }
   } else {
+    if(docA.payload.kind==='pdf' && docB.payload.kind==='pdf'){
+      const old=docA.payload.data,next=docB.payload.data;
+      for(const item of old.original?.items??[]){
+        const before=old.replacements?.[item.target]??item.value;
+        const after=next.replacements?.[item.target]??next.original?.items.find(n=>n.target===item.target)?.value??'';
+        if(before!==after) changes.push({location:item.target,before,after});
+      }
+    }
     const aLines = readDocumentSlice(docA, { format: 'markdown' }).split('\n');
     const bLines = readDocumentSlice(docB, { format: 'markdown' }).split('\n');
     const maxL = Math.max(aLines.length, bLines.length);
@@ -1096,7 +1175,12 @@ export async function validateDocument(
 
   // Round-trip serialization check for binary formats
   try {
-    const { bytes, actualFormat } = await serializeDocumentToBytes(doc, undefined, options);
+    const candidate = await serializeDocumentToBytes(doc, undefined, options).catch(async err => {
+      if (!doc.dirty || !/사본|재구성|변환/.test(String(err))) throw err;
+      warnings.push('원본에 저장할 수 없어 변환 사본의 구조만 검증했습니다.');
+      return serializeDocumentToBytes(doc, undefined, {...options,allowRebuild:true});
+    });
+    const { bytes, actualFormat } = candidate;
     metrics.serializedBytes = bytes.byteLength;
     metrics.serializedFormat = actualFormat;
 

@@ -1,4 +1,7 @@
+import { usePageVisibility } from '../../hooks/usePageVisibility';
+import { queuePageWork } from '../../hooks/pageWorkQueue';
 import { useEffect, useRef, useState } from 'react';
+import { pdfResources } from '../../platform/pdfResources';
 import * as pdfjsLib from 'pdfjs-dist';
 import { Trash2 } from 'lucide-react';
 import type { PdfAnnotation, PdfPageItem } from '../../types/document';
@@ -39,16 +42,16 @@ export function PdfPageThumbnail({
   pdfDoc: pdfjsLib.PDFDocumentProxy | null;
   pageItem: PdfPageItem;
 }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const { ref: canvasRef, visible } = usePageVisibility<HTMLCanvasElement>();
   const [externalDoc, setExternalDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
 
   useEffect(() => {
     let active = true;
-    if (!pageItem.externalPdfBytes) {
+    if (!visible || !pageItem.externalPdfBytes) {
       setExternalDoc(null);
       return;
     }
-    const loading = pdfjsLib.getDocument({ data: new Uint8Array(pageItem.externalPdfBytes) });
+    const loading = pdfjsLib.getDocument({ data: new Uint8Array(pageItem.externalPdfBytes), ...pdfResources() });
     loading.promise
       .then((d) => {
         if (active) setExternalDoc(d);
@@ -58,12 +61,14 @@ export function PdfPageThumbnail({
       active = false;
       loading.destroy().catch(() => {});
     };
-  }, [pageItem.externalPdfBytes]);
+  }, [pageItem.externalPdfBytes, visible]);
 
   useEffect(() => {
     let cancelled = false;
+    let rendering: pdfjsLib.RenderTask | undefined;
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (!visible) { canvas.width = canvas.height = 0; return; }
 
     if (pageItem.sourceIndex === -1) {
       const w = 120;
@@ -95,7 +100,9 @@ export function PdfPageThumbnail({
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        rendering = page.render({ canvasContext: ctx, viewport });
+        await rendering.promise;
+        if (cancelled) return;
       } catch {
         // Ignore cancelled/destroyed document race
       }
@@ -103,8 +110,10 @@ export function PdfPageThumbnail({
 
     return () => {
       cancelled = true;
+      rendering?.cancel();
+      canvas.width = canvas.height = 0;
     };
-  }, [pdfDoc, externalDoc, pageItem.sourceIndex, pageItem.rotation, pageItem.externalPdfBytes]);
+  }, [pdfDoc, externalDoc, pageItem.sourceIndex, pageItem.rotation, pageItem.externalPdfBytes, visible]);
 
   return (
     <canvas
@@ -133,9 +142,13 @@ export function PdfPageView({
   onDeleteAnnotation,
   onTextExtracted,
 }: PdfPageCanvasProps) {
+  const { ref: pageRef, visible } = usePageVisibility<HTMLDivElement>();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const onTextExtractedRef = useRef(onTextExtracted);
+  onTextExtractedRef.current = onTextExtracted;
   const overlayRef = useRef<HTMLDivElement>(null);
-  const [dims, setDims] = useState({ width: 595 * zoom, height: 842 * zoom });
+  const [baseDims, setBaseDims] = useState({ width: 595, height: 842 });
+  const dims = { width: baseDims.width * zoom, height: baseDims.height * zoom };
   const [textSpans, setTextSpans] = useState<TextSpanItem[]>([]);
   const [drawingPoints, setDrawingPoints] = useState<Array<{ x: number; y: number }>>([]);
   const [boxDraft, setBoxDraft] = useState<{
@@ -152,11 +165,11 @@ export function PdfPageView({
 
   useEffect(() => {
     let active = true;
-    if (!pageItem.externalPdfBytes) {
+    if ((!visible && !searchQuery.trim()) || !pageItem.externalPdfBytes) {
       setExternalDoc(null);
       return;
     }
-    const loading = pdfjsLib.getDocument({ data: new Uint8Array(pageItem.externalPdfBytes) });
+    const loading = pdfjsLib.getDocument({ data: new Uint8Array(pageItem.externalPdfBytes), ...pdfResources() });
     loading.promise
       .then((d) => {
         if (active) setExternalDoc(d);
@@ -166,17 +179,45 @@ export function PdfPageView({
       active = false;
       loading.destroy().catch(() => {});
     };
-  }, [pageItem.externalPdfBytes]);
+  }, [pageItem.externalPdfBytes, visible, !!searchQuery.trim()]);
 
   useEffect(() => {
     let cancelled = false;
+    if (pageItem.sourceIndex === -1) {
+      setBaseDims({ width: 595, height: 842 });
+      onTextExtractedRef.current?.(pageItem.id, '');
+      return;
+    }
+    const activePdf = pageItem.externalPdfBytes ? externalDoc : pdfDoc;
+    if (!activePdf) return;
+    const cancelPending = queuePageWork(async () => {
+      if (cancelled) return;
+      const page = await activePdf.getPage(pageItem.sourceIndex + 1);
+      if (cancelled) return;
+      const viewport = page.getViewport({ scale: 1, rotation: (page.rotate + pageItem.rotation) % 360 });
+      setBaseDims({ width: viewport.width, height: viewport.height });
+      const content = await page.getTextContent();
+      if (!cancelled) onTextExtractedRef.current?.(pageItem.id,
+        content.items.flatMap(item => 'str' in item ? [item.str] : []).join(' '));
+    });
+    return () => { cancelled = true; cancelPending(); };
+  }, [pdfDoc, externalDoc, pageItem.id, pageItem.sourceIndex, pageItem.rotation, pageItem.externalPdfBytes]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let rendering: pdfjsLib.RenderTask | undefined;
     const canvas = canvasRef.current;
     if (!canvas) return;
+    if (!visible) {
+      canvas.width = canvas.height = 0;
+      setTextSpans([]);
+      return;
+    }
 
     if (pageItem.sourceIndex === -1) {
       const w = Math.round(595 * zoom);
       const h = Math.round(842 * zoom);
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       const ctx = canvas.getContext('2d');
@@ -185,9 +226,8 @@ export function PdfPageView({
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, w, h);
       }
-      setDims({ width: w, height: h });
+
       setTextSpans([]);
-      onTextExtracted?.(pageItem.id, '');
       return;
     }
 
@@ -202,23 +242,23 @@ export function PdfPageView({
           scale: zoom,
           rotation: (page.rotate + pageItem.rotation) % 360,
         });
-        const dpr = window.devicePixelRatio || 1;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
         canvas.width = Math.floor(viewport.width * dpr);
         canvas.height = Math.floor(viewport.height * dpr);
-        setDims({ width: viewport.width, height: viewport.height });
+
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        rendering = page.render({ canvasContext: ctx, viewport });
+        await rendering.promise;
+        if (cancelled) return;
 
-        // Extract selectable text layer & full-text search index
+        // Only visible pages need positioned selectable text spans.
         const textContent = await page.getTextContent();
         if (cancelled) return;
         const spans: TextSpanItem[] = [];
-        const parts: string[] = [];
         for (const rawItem of textContent.items) {
           if (!('str' in rawItem) || !rawItem.str) continue;
-          parts.push(rawItem.str);
           const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
           const fontHeight = Math.hypot(tx[2], tx[3]) || 12 * zoom;
           spans.push({
@@ -230,7 +270,6 @@ export function PdfPageView({
           });
         }
         setTextSpans(spans);
-        onTextExtracted?.(pageItem.id, parts.join(' '));
       } catch {
         // Ignore cancelled render tasks
       }
@@ -238,6 +277,8 @@ export function PdfPageView({
 
     return () => {
       cancelled = true;
+      rendering?.cancel();
+      canvas.width = canvas.height = 0;
     };
   }, [
     pdfDoc,
@@ -247,7 +288,7 @@ export function PdfPageView({
     pageItem.rotation,
     pageItem.externalPdfBytes,
     zoom,
-    onTextExtracted,
+    visible,
   ]);
 
   const toNorm = (clientX: number, clientY: number) => {
@@ -412,7 +453,7 @@ export function PdfPageView({
       : { w: a.w ?? defW, h: a.h ?? defH };
 
   return (
-    <div className="flex flex-col items-center gap-1.5" data-pdf-page-id={pageItem.id}>
+    <div ref={pageRef} className="flex flex-col items-center gap-1.5" data-page-mounted={visible ? 'true' : 'false'} data-pdf-page-id={pageItem.id}>
       <div
         ref={overlayRef}
         onPointerDown={handlePointerDown}
@@ -435,6 +476,7 @@ export function PdfPageView({
           className="block pointer-events-none"
         />
 
+        {visible && <>
         {/* Selectable & searchable PDF text layer */}
         <div
           className={`absolute inset-0 overflow-hidden ${
@@ -796,6 +838,7 @@ export function PdfPageView({
               </div>
             );
           })}
+        </>}
       </div>
       <span className="text-[11px] text-[var(--text-secondary)] tabular-nums">
         페이지 {pageNumber}

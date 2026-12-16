@@ -2,14 +2,14 @@ import { readFile } from 'node:fs/promises';
 import { executeMcpTool, startMcpStdioServer } from '../agent/mcpServer';
 
 function printHelp(): void {
-  console.log(`OpenDocs Agent CLI (v0.1.1)
+  console.log(`OpenDocs Agent CLI (v0.2.0)
 모든 종류의 문서(DOCX/HWPX/HWP/XLSX/ODS/CSV/PPTX/PDF/MD/JSON/코드)를 AI 에이전트 친화적으로 검사·편집·변환합니다.
 
 Usage:
   opendocs inspect <file>
   opendocs read <file> [--format markdown|json|text] [--sheet <name>] [--slide <n>] [--page <n>] [--block <n>]
   opendocs search <file> <query>
-  opendocs edit <file> --ops '<json-array-or-@file.json>' [--out <path>] [--dry-run] [--no-backup] [--allow-lossy-overwrite]
+  opendocs edit <file> --ops '<json-array-or-@file.json>' [--out <path>] [--dry-run] [--unlock-layout] [--no-backup] [--allow-lossy-overwrite]
   opendocs create <output> [--title "..."] [--markdown <text-or-@file.md>]
   opendocs convert <input> <output>
   opendocs diff <fileA> <fileB>
@@ -106,6 +106,7 @@ async function main(): Promise<void> {
         ops,
         outputPath: getFlag(args, '--out'),
         dryRun: hasFlag(args, '--dry-run'),
+        unlockLayout: hasFlag(args,'--unlock-layout'),
         backup: !hasFlag(args, '--no-backup'),
         allowLossyOverwrite: hasFlag(args, '--allow-lossy-overwrite'),
       });

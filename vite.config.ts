@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -11,11 +11,33 @@ export default defineConfig({
       name: 'opendocs-print-notices',
       apply: 'build',
       generateBundle() {
+        // PDF.js looks up individual character maps and font programs by
+        // filename. Ship those exact names, including the upstream notices.
+        const pdfPackage = import.meta.resolve('pdfjs-dist/package.json');
+        for (const dir of ['cmaps', 'standard_fonts']) {
+          const root = new URL(`./${dir}/`, pdfPackage);
+          for (const name of readdirSync(root)) {
+            if (!/^(LICENSE|.*\.(bcmap|pfb|ttf)$)/.test(name)) continue;
+            this.emitFile({ type: 'asset', fileName: `pdfjs/${dir}/${name}`, source: readFileSync(new URL(name, root)) });
+          }
+        }
         this.emitFile({
           type: 'asset',
           fileName: 'licenses/noto-sans-kr.txt',
           source: readFileSync(new URL('./src/assets/fonts/NotoSansKR-OFL.txt', import.meta.url), 'utf8'),
         });
+        this.emitFile({
+          type: 'asset',
+          fileName: 'licenses/nanum-myeongjo.txt',
+          source: readFileSync(new URL('./src/assets/fonts/NanumMyeongjo-OFL.txt', import.meta.url), 'utf8'),
+        });
+        for (const name of ['Carlito', 'Caladea']) {
+          this.emitFile({
+            type: 'asset',
+            fileName: `licenses/${name.toLowerCase()}.txt`,
+            source: readFileSync(new URL(`./src/assets/fonts/${name}-OFL.txt`, import.meta.url), 'utf8'),
+          });
+        }
         for (const [specifier, filename] of [
           ['@silurus/ooxml', 'silurus-ooxml'],
           ['@silurus/ooxml-opendocument/ods', 'silurus-ooxml-opendocument'],
