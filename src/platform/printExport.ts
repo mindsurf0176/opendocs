@@ -1,8 +1,9 @@
 import { marked } from 'marked';
 import type { OpenDocument, SheetData, WorkbookModel } from '../types/document';
 import { cellKey, evaluateCellValue, formatCellDisplay } from '../formats/spreadsheet';
-import { getExtension } from '../formats/registry';
-import type { OfficeLayout, OfficeLayoutFormat, PrintTextRun } from './officeLayout';
+import { currentPrintSource, getOriginalPrintSource, type FixedPrintSource } from './printSource';
+export { getOriginalPrintSource, currentPrintSource, type FixedPrintSource } from './printSource';
+import type { OfficeLayout, PrintTextRun } from './officeLayout';
 import { PrintPageRangeError, selectPrintPageIndices } from './printPageRange';
 import { selectPdfPages, type OfficePrintPage } from './printPdf';
 
@@ -23,38 +24,6 @@ export interface PrintSettings {
 
 // The same standalone HTML is used by the iframe and the isolated Mac print renderer.
 const printCsp = (withFonts = false) => `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ${withFonts ? 'font-src data:; ' : ''}img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" />`;
-
-export type FixedPrintSource = { format: OfficeLayoutFormat | 'hwp' | 'hwpx' | 'pdf'; bytes: Uint8Array }
-  | { format: 'xlsx' | 'ods'; bytes: Uint8Array; activeSheet?: string };
-
-export function getOriginalPrintSource(doc: OpenDocument): FixedPrintSource | undefined {
-  if (doc.payload.kind === 'rich') {
-    const { originalFormat, originalBytes } = doc.payload.data;
-    if (doc.format === originalFormat && originalBytes) return { format: originalFormat, bytes: originalBytes };
-  }
-  if (doc.format === 'pptx' && doc.payload.kind === 'presentation' && doc.payload.data.originalBytes) {
-    return { format: 'pptx', bytes: doc.payload.data.originalBytes };
-  }
-  if (doc.payload.kind === 'spreadsheet' && doc.payload.data.originalBytes) {
-    const format = doc.format === 'xls' && getExtension(doc.name) === 'ods' ? 'ods' : doc.format;
-    if (format === 'xlsx' || format === 'ods') {
-      const { originalBytes, sheets, activeSheetIndex } = doc.payload.data;
-      return { format, bytes: originalBytes, activeSheet: sheets[activeSheetIndex]?.name };
-    }
-  }
-  if (doc.payload.kind === 'pdf') return { format: 'pdf', bytes: doc.payload.data.savedPrintBytes ?? doc.payload.data.sourceBytes };
-}
-
-/** The same bytes as a normal save. Comparison and print never opt into a lossy rebuild. */
-export async function currentPrintSource(doc: OpenDocument): Promise<FixedPrintSource> {
-  const source = getOriginalPrintSource(doc);
-  if (!source || source.format === 'ods' || source.format !== doc.format) throw Error('원본 양식을 찾을 수 없습니다.');
-  if (!doc.dirty) return source;
-  const { serializeDocumentToBytes } = await import('../formats');
-  const { bytes, actualFormat } = await serializeDocumentToBytes(doc, source.format, { allowRebuild: false });
-  if (actualFormat !== source.format) throw Error('원래 형식으로 저장할 수 없습니다.');
-  return { ...source, bytes };
-}
 
 export function canPrintOriginal(doc: OpenDocument): boolean {
   return Boolean(getOriginalPrintSource(doc));
@@ -356,7 +325,7 @@ export async function openPrintLayout(
   }
   if (format === 'pdf') return (await import('./pdfBrowser')).loadPdfPrintLayout(bytes, signal, pageRange);
   if (format === 'hwp' || format === 'hwpx') return (await import('./rhwpRenderer')).loadHangulPrintLayout(bytes, signal);
-  return (await import('./officeLayout')).loadOfficeLayout(format, bytes, currentDate);
+  return (await import('./officeLayout')).loadOfficeLayout(format, bytes, currentDate, signal);
 }
 
 async function buildOriginalOfficePrintPreview(
@@ -559,17 +528,30 @@ async function buildEditorPrintPreview(doc: OpenDocument, settings: PrintSetting
  * Prints HTML in a hidden iframe.
  */
 export function printHtmlViaIframe(html: string): void {
+  for (const stale of document.querySelectorAll('iframe[data-opendocs-print-frame]')) {
+    stale.remove();
+  }
   const iframe = document.createElement('iframe');
+  iframe.dataset.opendocsPrintFrame = 'true';
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
   iframe.style.bottom = '0';
   iframe.style.width = '0';
   iframe.style.height = '0';
   iframe.style.border = '0';
+  let cleanupTimer: ReturnType<typeof setTimeout> | undefined;
+  const cleanup = () => {
+    if (cleanupTimer !== undefined) {
+      clearTimeout(cleanupTimer);
+      cleanupTimer = undefined;
+    }
+    iframe.remove();
+  };
+  cleanupTimer = setTimeout(cleanup, 120_000);
   iframe.addEventListener('load', () => {
     const content = iframe.contentWindow;
-    if (!content) { iframe.remove(); return; }
-    content.addEventListener('afterprint', () => iframe.remove(), { once: true });
+    if (!content) { cleanup(); return; }
+    content.addEventListener('afterprint', cleanup, { once: true });
     void content.document.fonts.ready.then(() => {
       if (!iframe.isConnected) return;
       content.focus();

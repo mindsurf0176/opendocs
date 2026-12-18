@@ -1,4 +1,6 @@
 import { ALL_ACCEPTED_EXTENSIONS } from '../formats/registry';
+import { isIosTauriRuntime, isTauriRuntime } from './runtime';
+export { isIosTauriRuntime, isTauriRuntime };
 
 export interface OpenedLocalFile {
   name: string;
@@ -25,10 +27,6 @@ interface WindowWithFS extends Window {
   showSaveFilePicker?: (options?: Record<string, unknown>) => Promise<BrowserFileHandle>;
 }
 
-export function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
 // Tauri custom origins may lack Web Crypto. Both paths compute the digest locally.
 export async function fileSha256(input: ArrayBuffer | Uint8Array) {
   const bytes = input instanceof Uint8Array ? Uint8Array.from(input) : new Uint8Array(input);
@@ -41,11 +39,6 @@ export async function fileSha256(input: ArrayBuffer | Uint8Array) {
   return invoke<string>('render_sha256', bytes);
 }
 
-export function isIosTauriRuntime(): boolean {
-  return isTauriRuntime() && (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
-}
-
 // A copied Inbox URL is never a write target. The native picker independently
 // asks for the actual file and checks its fingerprint under file coordination.
 export async function updateIosOriginal(name: string, original: Uint8Array, bytes: Uint8Array) {
@@ -55,7 +48,13 @@ export async function updateIosOriginal(name: string, original: Uint8Array, byte
   const { invoke } = await import('@tauri-apps/api/core');
   const headers = { 'x-opendocs-name': encodeURIComponent(name), 'x-opendocs-sha256': await fileSha256(original) };
   const saved = await invoke<boolean>('update_ios_original', bytes, { headers })
-    .catch(error => { throw error instanceof Error ? error : Error(String(error)); });
+    .catch(error => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/열었을 때와 내용이 다릅니다|원본 내용이 달라졌습니다/.test(message)) {
+        throw new DOMException(message, 'InvalidModificationError');
+      }
+      throw error instanceof Error ? error : Error(message);
+    });
   if (saved === false) throw new DOMException('Save cancelled', 'AbortError');
   if (saved !== true) throw Error('원본 저장 결과를 확인하지 못했습니다.');
   return { savedName: name, handle: undefined, nativePath: undefined };
@@ -222,6 +221,31 @@ export async function readDroppedFiles(fileList: FileList): Promise<OpenedLocalF
   return results;
 }
 
+export interface SavedFileReadBack {
+  source: 'disk' | 'handle' | 'unavailable';
+  bytes?: Uint8Array;
+}
+
+export async function readSavedFileBack(target: { nativePath?: string; handle?: unknown }): Promise<SavedFileReadBack> {
+  if (target.nativePath && !target.nativePath.startsWith('content://') && isTauriRuntime() && !isIosTauriRuntime()) {
+    const file = await readNativeFilePath(target.nativePath);
+    return { source: 'disk', bytes: file.bytes };
+  }
+  const handle = target.handle as BrowserFileHandle | undefined;
+  if (handle?.getFile) {
+    const file = await handle.getFile();
+    return { source: 'handle', bytes: new Uint8Array(await file.arrayBuffer()) };
+  }
+  return { source: 'unavailable' };
+}
+
+export async function readCurrentFile(doc: { name: string; nativePath?: string; nativeHandle?: unknown }) {
+  if (doc.nativePath) return (await readNativeFilePath(doc.nativePath)).bytes;
+  const handle = doc.nativeHandle as BrowserFileHandle | undefined;
+  if (!handle?.getFile) throw Error('이 파일은 다시 선택해야 합니다.');
+  return new Uint8Array(await (await handle.getFile()).arrayBuffer());
+}
+
 export async function saveBytesToDisk(
   filename: string,
   bytes: Uint8Array,
@@ -271,7 +295,8 @@ export async function saveBytesToDisk(
     if (options?.protectedPath && targetPath.normalize().toLowerCase() === options.protectedPath.normalize().toLowerCase()) {
       throw Error('원본 파일과 다른 저장 위치를 선택하세요.');
     }
-    if (options?.expectedBytes && options.nativePath === targetPath) verifyOriginal((await readNativeFilePath(targetPath)).bytes);
+    const expected = options?.nativePath === targetPath ? options?.expectedBytes : undefined;
+    if (expected) verifyOriginal((await readNativeFilePath(targetPath)).bytes);
     if (targetPath.startsWith('content://')) {
       const { writeFile } = await import('@tauri-apps/plugin-fs');
       await writeFile(targetPath, new Uint8Array(bytes));
@@ -279,6 +304,12 @@ export async function saveBytesToDisk(
       await invoke('write_local_file', {
         path: targetPath,
         bytes: Array.from(bytes),
+        expectedSha256: expected ? await fileSha256(expected) : null,
+      }).catch((error: unknown) => {
+        if (/ORIGINAL_CHANGED|저장 중 원본 파일이 변경/.test(String(error))) {
+          throw new DOMException('원본 파일이 변경되었습니다. 변경 내용을 비교하세요.', 'InvalidModificationError');
+        }
+        throw error;
       });
     }
     // Android's document provider may return an opaque URI and may not retain

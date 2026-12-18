@@ -20,6 +20,24 @@ describe('Hangul layout session using the installed rhwp WASM', () => {
   });
   afterAll(() => vi.unstubAllGlobals());
 
+  it('defers SVGs while preserving the complete search index and stops painting after abort', async () => {
+    const bytes = await serializeHwpx(Array.from({ length: 160 }, (_, i) => `<p>한글문단${i}</p>`).join(''));
+    const before = bytes.slice();
+    const controller = new AbortController();
+    const result = await renderHangulBytesProgressive(bytes, {
+      deferSvg: true, signal: controller.signal, onSession: () => {},
+    });
+    expect(result.pages.length).toBeGreaterThan(1);
+    expect(result.pages.every(page => !page.svg && page.width > 0 && page.height > 0)).toBe(true);
+    expect(result.pages.map(page => page.plainText).join('')).toContain('한글문단159');
+    const last = result.pages.at(-1)!;
+    const svg = last.renderSvg!();
+    expect(svg).toContain('<svg');
+    expect(last.renderSvg!()).toBe(svg);
+    controller.abort();
+    expect(last.renderSvg!()).toBe('');
+    expect(bytes).toEqual(before);
+  });
   it('releases the document if a progressive render callback fails', async () => {
     const bytes = await serializeHwpx('<p>본문</p>');
     let session!: HangulSession;

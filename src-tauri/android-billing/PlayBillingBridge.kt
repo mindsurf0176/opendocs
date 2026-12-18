@@ -227,6 +227,7 @@ class PlayBillingBridge(
             callbackId,
             JSONObject()
               .put("unlocked", false)
+              .put("pending", purchases?.any { productId != null && it.products.contains(productId) && it.purchaseState == Purchase.PurchaseState.PENDING } == true)
               .put("message", "결제가 대기 중입니다. 잠시 후 구매 복원을 눌러 주세요."),
           )
         }

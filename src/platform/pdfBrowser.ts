@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfjsWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { OfficeLayout, PrintTextRun } from './officeLayout';
 import { pdfResources } from './pdfResources';
+import { uniquePdfText } from '../formats/pdfText';
 import { selectPrintPageIndices } from './printPageRange';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
@@ -13,21 +14,26 @@ export async function extractPdfPagesTextBrowser(
   bytes: Uint8Array,
 ): Promise<Array<{ page: number; text: string }>> {
   const loading = pdfjsLib.getDocument({ data: new Uint8Array(bytes), ...pdfResources() });
-  const pdfDoc = await loading.promise;
+
   const pages: Array<{ page: number; text: string }> = [];
   try {
+    const pdfDoc = await loading.promise;
     for (let p = 1; p <= pdfDoc.numPages; p++) {
       const page = await pdfDoc.getPage(p);
-      const content = await page.getTextContent();
-      const text = content.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      pages.push({ page: p, text });
+      try {
+        const content = await page.getTextContent();
+        const text = uniquePdfText(content.items)
+          .map(item => item.str)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        pages.push({ page: p, text });
+      } finally {
+        page.cleanup();
+      }
     }
   } finally {
-    await pdfDoc.destroy();
+    await loading.destroy();
   }
   return pages;
 }
@@ -48,10 +54,14 @@ export async function loadPdfPrintLayout(bytes: Uint8Array, signal?: AbortSignal
     for (const index of selectPrintPageIndices(pageRange, pdf.numPages)) {
       signal?.throwIfAborted();
       const page = await pdf.getPage(index + 1);
-      const viewport = page.getViewport({ scale: 1 });
-      if (![viewport.width, viewport.height].every(n => Number.isFinite(n) && n > 0))
-        throw Error('PDF의 용지 크기를 확인할 수 없습니다.');
-      sizes.set(index, { widthPt: viewport.width, heightPt: viewport.height });
+      try {
+        const viewport = page.getViewport({ scale: 1 });
+        if (![viewport.width, viewport.height].every(n => Number.isFinite(n) && n > 0))
+          throw Error('PDF의 용지 크기를 확인할 수 없습니다.');
+        sizes.set(index, { widthPt: viewport.width, heightPt: viewport.height });
+      } finally {
+        page.cleanup();
+      }
     }
     return {
       count: pdf.numPages,
@@ -59,29 +69,49 @@ export async function loadPdfPrintLayout(bytes: Uint8Array, signal?: AbortSignal
       aspectRatio: (index) => sizes.get(index)!.widthPt / sizes.get(index)!.heightPt,
       async textRuns(index) {
         const page = await pdf.getPage(index + 1);
-        const viewport = page.getViewport({ scale: 1 });
-        const { items } = await page.getTextContent();
-        const runs: PrintTextRun[] = [];
-        for (const item of items) {
-          if (!('str' in item)) continue;
-          const [a, b, , , x, y] = pdfjsLib.Util.transform(viewport.transform, item.transform);
-          const height = item.height * viewport.scale;
-          const angle = Math.atan2(b, a);
-          runs.push({ text: item.str, x: x + Math.sin(angle) * height, y: y - Math.cos(angle) * height,
-            width: item.width * viewport.scale, height, angle });
+        try {
+          const viewport = page.getViewport({ scale: 1 });
+          const userScale = (page.userUnit || 1) * viewport.scale;
+          const { items, styles } = await page.getTextContent();
+          const runs: PrintTextRun[] = [];
+          for (const item of uniquePdfText(items)) {
+            const [a, b, , , x, y] = pdfjsLib.Util.transform(viewport.transform, item.transform);
+            const style = styles?.[item.fontName] as { fontFamily?: string; ascent?: number; vertical?: boolean } | undefined;
+            const vertical = Boolean(style?.vertical || item.dir === 'ttb');
+            const rawHeight = item.height * userScale;
+            const rawWidth = item.width * userScale;
+            const height = vertical ? rawWidth : rawHeight;
+            const width = vertical ? rawHeight : rawWidth;
+            const angle = Math.atan2(b, a) + (vertical ? Math.PI / 2 : 0);
+            const ascent = typeof style?.ascent === 'number' && style.ascent > 0 && style.ascent <= 1.2 ? style.ascent : 1;
+            runs.push({
+              text: item.str,
+              x: x + Math.sin(angle) * height * ascent,
+              y: y - Math.cos(angle) * height * ascent,
+              width,
+              height,
+              angle,
+              fontFamily: style?.fontFamily,
+            });
+          }
+          return runs;
+        } finally {
+          page.cleanup();
         }
-        return runs;
       },
       async render(canvas, index, width, dpr) {
         signal?.throwIfAborted();
         const page = await pdf.getPage(index + 1);
-        const viewport = page.getViewport({ scale: width * dpr / sizes.get(index)!.widthPt });
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
-        const canvasContext = canvas.getContext('2d');
-        if (!canvasContext) throw new Error('PDF print canvas unavailable');
-        await page.render({ canvasContext, viewport, intent: 'print', background: '#ffffff' }).promise;
-        page.cleanup();
+        try {
+          const viewport = page.getViewport({ scale: width * dpr / sizes.get(index)!.widthPt });
+          canvas.width = Math.max(1, Math.round(viewport.width));
+          canvas.height = Math.max(1, Math.round(viewport.height));
+          const canvasContext = canvas.getContext('2d');
+          if (!canvasContext) throw new Error('PDF print canvas unavailable');
+          await page.render({ canvasContext, viewport, intent: 'print', background: '#ffffff' }).promise;
+        } finally {
+          page.cleanup();
+        }
       },
       destroy,
     };

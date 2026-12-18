@@ -107,16 +107,18 @@ export function createTauriMobileBillingAdapter(): MobileBillingAdapter {
       return result.unlocked;
     },
 
-    async purchasePro(): Promise<{ unlocked: boolean; cancelled?: boolean; message?: string }> {
+    async purchasePro(): Promise<{ unlocked: boolean; pending?: boolean; cancelled?: boolean; message?: string }> {
       const androidCall = callAndroidBilling<{
         unlocked?: boolean;
+        pending?: boolean;
         cancelled?: boolean;
         message?: string;
       }>('purchasePro', OPENDOCS_PRO_PRODUCT_ID);
       if (androidCall) {
         const res = await androidCall;
         return {
-          unlocked: Boolean(res?.unlocked),
+          unlocked: res?.unlocked === true,
+          ...(res?.pending === true ? { pending: true } : {}),
           cancelled: res?.cancelled,
           message: res?.message,
         };
@@ -127,11 +129,13 @@ export function createTauriMobileBillingAdapter(): MobileBillingAdapter {
       try {
         const res = await invokeSafe<{
           unlocked?: boolean;
+          pending?: boolean;
           cancelled?: boolean;
           message?: string;
         }>('mobile_billing_purchase', { productId: OPENDOCS_PRO_PRODUCT_ID });
         return {
-          unlocked: Boolean(res?.unlocked),
+          unlocked: res?.unlocked === true,
+          ...(res?.pending === true ? { pending: true } : {}),
           cancelled: res?.cancelled,
           message: res?.message,
         };

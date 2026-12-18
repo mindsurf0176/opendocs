@@ -2,7 +2,7 @@ import { officeOptions, prepareSheetFonts, sheetFontStack } from './documentFont
 import type { ViewportRange, Worksheet } from '@silurus/ooxml/xlsx';
 import { parseRangeRef } from '../formats/spreadsheet';
 import { readXlsxPrintSettings, type XlsxPrintSettings } from '../formats/xlsxInPlace';
-import type { OfficeLayout, PrintTextRun } from './officeLayout';
+import type { LayoutPageElement, OfficeLayout, PrintTextRun } from './officeLayout';
 import { drawXlsxHeaderFooter, type XlsxPageFields } from './xlsxPrintHeaderFooter';
 
 const ROWS = 1_048_576;
@@ -328,6 +328,7 @@ export async function loadSpreadsheetPrintLayout(format: 'xlsx' | 'ods', bytes: 
     const pages: Page[] = [];
     const hiddenRows = new Map<number, Set<number>>();
     const sheetPageCounts = new Map<number, number>();
+    const sheetInfos = new Map<number, { ws: Worksheet; geo: Geometry }>();
     const date = now.toLocaleDateString();
     const time = now.toLocaleTimeString();
     const baseName = fileName.split(/[/\\]/).at(-1) ?? '';
@@ -341,7 +342,9 @@ export async function loadSpreadsheetPrintLayout(format: 'xlsx' | 'ods', bytes: 
       if (sheet.isChartSheet || sheet.isDialogSheet) continue;
       if (!opts || sheet.parseError) throw new Error('XLSX print sheet unavailable');
       await prepareSheetFonts([sheet.defaultFontFamily]);
-      const sheetPages = planWorksheetPages(sheet, index, sheetGeometry(sheet, ctx), opts);
+      const geo = sheetGeometry(sheet, ctx);
+      sheetInfos.set(index, { ws: sheet, geo });
+      const sheetPages = planWorksheetPages(sheet, index, geo, opts);
       pages.push(...sheetPages);
       if (pages.length > MAX_PAGES) throw new Error('XLSX print page limit exceeded');
       hiddenRows.set(index, new Set(sheet.rows.flatMap((row) => row.hidden ? [row.index] : [])));
@@ -355,6 +358,75 @@ export async function loadSpreadsheetPrintLayout(format: 'xlsx' | 'ods', bytes: 
       sheetName: (index) => pages[index].name,
       pageLabel: (index) => `${pages[index].name} · ${index + 1}쪽`,
       textRuns: (index) => index === renderedIndex ? runs : [],
+      pageElements(index): LayoutPageElement[] {
+        const page = pages[index];
+        const info = sheetInfos.get(page.sheet);
+        if (!page || !info) return [];
+        const { ws, geo } = info;
+        const elements: LayoutPageElement[] = [];
+        const mapRange = (top: number, left: number, bottom: number, right: number, kind: LayoutPageElement['kind'], id: string) => {
+          for (const tile of page.tiles) {
+            const tBottom = tile.range.row + tile.range.rows - 1;
+            const tRight = tile.range.col + tile.range.cols - 1;
+            const r1 = Math.max(top, tile.range.row);
+            const r2 = Math.min(bottom, tBottom);
+            const c1 = Math.max(left, tile.range.col);
+            const c2 = Math.min(right, tRight);
+            if (r2 < r1 || c2 < c1) continue;
+            const xStart = geo.cols.offset(c1 - 1) - geo.cols.offset(tile.range.col - 1);
+            const xEnd = geo.cols.offset(c2) - geo.cols.offset(tile.range.col - 1);
+            const yStart = geo.rows.offset(r1 - 1) - geo.rows.offset(tile.range.row - 1);
+            const yEnd = geo.rows.offset(r2) - geo.rows.offset(tile.range.row - 1);
+            const drawX = page.rtl ? tile.width - xEnd : xStart;
+            elements.push({
+              kind,
+              id,
+              row: r1 - 1,
+              col: c1 - 1,
+              x: page.left + (tile.x + drawX) * page.scale,
+              y: page.top + (tile.y + yStart) * page.scale,
+              width: Math.max(0, xEnd - xStart) * page.scale,
+              height: Math.max(0, yEnd - yStart) * page.scale,
+            });
+          }
+        };
+        for (const t of ws.tables ?? []) {
+          mapRange(t.range.top, t.range.left, t.range.bottom, t.range.right, 'table', `${ws.name}:${t.styleName}:${t.range.top}:${t.range.left}`);
+        }
+        for (const m of ws.mergeCells) {
+          mapRange(m.top, m.left, m.bottom, m.right, 'table-cell', `${ws.name}:merge:${m.top}:${m.left}:${m.bottom}:${m.right}`);
+        }
+        const addDrawings = (items: ReadonlyArray<{ fromCol: number; fromColOff: number; fromRow: number; fromRowOff: number; toCol: number; toColOff: number; toRow: number; toRowOff: number; anchorTag?: string; anchorExtCx?: number; anchorExtCy?: number }>, kind: LayoutPageElement['kind'], prefix: string) => {
+          items.forEach((item, idx) => {
+            const x1 = geo.cols.offset(Math.max(0, item.fromCol)) + item.fromColOff / 9525;
+            const y1 = geo.rows.offset(Math.max(0, item.fromRow)) + item.fromRowOff / 9525;
+            const ext = item.anchorTag === 'oneCellAnchor';
+            const x2 = ext ? x1 + (item.anchorExtCx ?? 0) / 9525 : geo.cols.offset(Math.max(0, item.toCol)) + item.toColOff / 9525;
+            const y2 = ext ? y1 + (item.anchorExtCy ?? 0) / 9525 : geo.rows.offset(Math.max(0, item.toRow)) + item.toRowOff / 9525;
+            for (const tile of page.tiles) {
+              const tLeft = geo.cols.offset(tile.range.col - 1);
+              const tTop = geo.rows.offset(tile.range.row - 1);
+              const sx = Math.max(0, x1 - tLeft);
+              const sy = Math.max(0, y1 - tTop);
+              const ex = Math.min(tile.width, x2 - tLeft);
+              const ey = Math.min(tile.height, y2 - tTop);
+              if (ex <= sx || ey <= sy) continue;
+              elements.push({
+                kind,
+                id: `${ws.name}:${prefix}:${idx}`,
+                x: page.left + (tile.x + (page.rtl ? tile.width - ex : sx)) * page.scale,
+                y: page.top + (tile.y + sy) * page.scale,
+                width: (ex - sx) * page.scale,
+                height: (ey - sy) * page.scale,
+              });
+            }
+          });
+        };
+        addDrawings(ws.images, 'image', 'img');
+        addDrawings(ws.charts, 'chart', 'chart');
+        addDrawings(ws.shapeGroups ?? [], 'shape', 'shape');
+        return elements;
+      },
       async render(canvas, index, width, dpr) {
         const page = pages[index];
         renderedIndex = -1;

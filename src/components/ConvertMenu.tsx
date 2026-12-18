@@ -1,7 +1,21 @@
+import { t } from '../i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight, ChevronDown } from 'lucide-react';
 import type { OpenDocument } from '../types/document';
 import { getConversionTargets, type ConversionTarget } from '../formats/convert';
+
+const descriptions: Record<ConversionTarget, string> = {
+  docx: 'Word document with tables, headings and paragraphs',
+  hwpx: 'KS X 6101 Hangul document',
+  xlsx: 'Spreadsheet with sheets and formulas',
+  csv: 'Comma-separated values',
+  pptx: 'Slide presentation',
+  pdf: 'Fixed layout for printing and sharing',
+  markdown: 'Markdown with headings, lists and tables',
+  html: 'Standalone web page',
+  json: 'Structured sheet and cell data',
+  text: 'Plain UTF-8 text',
+};
 
 interface ConvertMenuProps {
   doc: OpenDocument;
@@ -45,10 +59,10 @@ export function ConvertMenu({ doc, disabled, onSelect }: ConvertMenuProps) {
         aria-expanded={open}
         aria-haspopup="menu"
         className={`toolbar-btn ${open ? 'active' : ''}`}
-        title="다른 문서 형식으로 변환"
+        title={t('다른 문서 형식으로 변환', 'Convert to another format')}
       >
         <ArrowLeftRight className="w-3.5 h-3.5" />
-        <span className="sm:hidden md:inline">변환</span>
+        <span className="sm:hidden md:inline">{t('변환', 'Convert')}</span>
         <ChevronDown className="w-3 h-3 opacity-70" />
       </button>
 
@@ -56,11 +70,11 @@ export function ConvertMenu({ doc, disabled, onSelect }: ConvertMenuProps) {
         <div
           role="menu"
           data-testid="convert-menu-popover"
-          aria-label="문서 변환 대상"
+          aria-label={t('문서 변환 대상', 'Conversion formats')}
           className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-64 max-w-[calc(100vw-3.5rem)] rounded-lg border border-[var(--border)] bg-[var(--surface)] shadow-xl py-1.5 z-50"
         >
           <div className="px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            다른 형식으로 변환
+            {t('다른 형식으로 변환', 'Convert to')}
           </div>
           <div className="max-h-72 overflow-y-auto">
             {targets.map((item) => (
@@ -78,9 +92,9 @@ export function ConvertMenu({ doc, disabled, onSelect }: ConvertMenuProps) {
                   {item.extension}
                 </span>
                 <div className="min-w-0">
-                  <div className="text-xs font-medium text-[var(--text-primary)]">{item.label}</div>
+                  <div className="text-xs font-medium text-[var(--text-primary)]">{t(item.label, item.target === 'hwpx' ? 'Hangul (.hwpx)' : item.target === 'text' ? 'Text (.txt)' : item.label)}</div>
                   <div className="text-[11px] text-[var(--text-secondary)] leading-snug">
-                    {item.description}
+                    {t(item.description, descriptions[item.target])}
                   </div>
                 </div>
               </button>

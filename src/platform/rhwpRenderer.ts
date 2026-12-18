@@ -1,4 +1,4 @@
-import type { OfficeLayout, PrintTextRun } from './officeLayout';
+import type { CharBox, LayoutPageElement, OfficeLayout, PrintTextRun } from './officeLayout';
 import { hangulPrintFontCss, prepareHangulFonts } from './documentFonts';
 import { HangulSession } from './hangulSession';
 import { applyHwpxPaper } from './hwpxPaper';
@@ -9,10 +9,13 @@ export interface HangulRenderedPage {
   width: number;
   height: number;
   svg: string;
+  renderSvg?: () => string;
   plainText: string;
 }
 
 export interface HangulRenderCallbacks {
+  /** Viewer only. Requires a retained session. Search and dimensions stay eager. */
+  deferSvg?: boolean;
   /** Retain the layout and hit testing until signal abort or session.dispose(). */
   onSession?: (session: HangulSession) => void;
   onMetadata?: (pageCount: number, version: string) => void;
@@ -49,7 +52,10 @@ function ensureMeasureTextWidth(): void {
   g.measureTextWidth = (font: string, text: string): number => {
     try {
       if (measureCtx === undefined && typeof document !== 'undefined') {
-        measureCtx = document.createElement('canvas').getContext('2d');
+        const canvas = document.createElement('canvas');
+        canvas.width = 1;
+        canvas.height = 1;
+        measureCtx = canvas.getContext('2d');
       }
       if (measureCtx) {
         if (font !== lastMeasureFont) {
@@ -218,8 +224,9 @@ export async function renderHangulBytesProgressive(
       for (let i = chunkStart; i < chunkEnd; i++) {
         if (callbacks?.signal?.aborted) break;
         const { width, height } = parsePageDimensions(doc.getPageInfo(i));
-        const rawSvg = doc.renderPageSvg(i);
-        const svg = sanitizeAndScopeRhwpSvg(rawSvg, `rhwp-${seq}-p${i}-`);
+        const renderSvg = () => session?.disposed ? '' :
+          sanitizeAndScopeRhwpSvg(doc.renderPageSvg(i), `rhwp-${seq}-p${i}-`);
+        const deferred = callbacks?.deferSvg && session;
         let plainText = '';
         try {
           plainText = normalizeRhwpPageText(doc.getPageText(i));
@@ -231,7 +238,8 @@ export async function renderHangulBytesProgressive(
           pageNumber: i + 1,
           width,
           height,
-          svg,
+          svg: deferred ? '' : renderSvg(),
+          renderSvg: deferred ? renderSvg : undefined,
           plainText,
         });
       }
@@ -269,7 +277,7 @@ export async function loadHangulPrintLayout(bytes: Uint8Array, signal?: AbortSig
     const { used } = await prepareHangulFonts(doc);
     signal?.throwIfAborted();
     const count = doc.pageCount();
-    const session = new HangulSession(doc);
+    const session = new HangulSession(doc, signal);
     const pageSize = (index: number) => {
       const { width, height } = parsePageDimensions(doc.getPageInfo(index));
       // Rhwp reports 96-dpi CSS pixels, not PDF points.
@@ -286,10 +294,71 @@ export async function loadHangulPrintLayout(bytes: Uint8Array, signal?: AbortSig
       svg: (index) => sanitizeAndScopeRhwpSvg(doc.renderPageSvg(index), `rhwp-print-${seq}-p${index}-`),
       textRuns(index): PrintTextRun[] {
         const { runs } = JSON.parse(doc.getPageTextLayout(index)) as {
-          runs: { text: string; displayText?: string; x: number; y: number; w: number; h: number }[];
+          runs: {
+            text: string; displayText?: string; x: number; y: number; w: number; h: number;
+            charX?: number[]; displayCharX?: number[]; fontFamily?: string; fontSize?: number;
+          }[];
         };
-        return runs.map(({ text, displayText, x, y, w, h }) => ({ text: displayText ?? text,
-          x: x * 0.75, y: y * 0.75, width: w * 0.75, height: h * 0.75 }));
+        return runs.map(({ text, displayText, x, y, w, h, charX, displayCharX, fontFamily, fontSize }) => {
+          const usedText = displayText ?? text;
+          const xs = displayText != null && displayCharX ? displayCharX : charX;
+          const scalars = Array.from(usedText);
+          let charBoxes: CharBox[] | undefined;
+          if (xs && xs.length >= scalars.length + 1 && scalars.length > 0) {
+            charBoxes = scalars.map((ch, idx) => ({
+              charIndex: idx,
+              text: ch,
+              x: (x + xs[idx]) * 0.75,
+              y: y * 0.75,
+              width: Math.max(0, xs[idx + 1] - xs[idx]) * 0.75,
+              height: h * 0.75,
+            }));
+          }
+          return {
+            text: usedText,
+            x: x * 0.75,
+            y: y * 0.75,
+            width: w * 0.75,
+            height: h * 0.75,
+            fontFamily,
+            fontSize: fontSize ? fontSize * 0.75 : undefined,
+            charBoxes,
+          };
+        });
+      },
+      pageElements(index): LayoutPageElement[] {
+        try {
+          const { controls } = JSON.parse(doc.getPageControlLayout(index)) as {
+            controls?: Array<{
+              secIdx?: number; paraIdx?: number; controlIdx?: number;
+              type?: string; x?: number; y?: number; w?: number; h?: number;
+              cells?: Array<{ cellIdx?: number; row?: number; col?: number; x: number; y: number; w: number; h: number }>;
+            }>;
+          };
+          const elements: LayoutPageElement[] = [];
+          for (const c of controls ?? []) {
+            const id = `${c.secIdx ?? 0}/${c.paraIdx ?? 0}/${c.controlIdx ?? elements.length}`;
+            const kind = c.type === 'table' ? 'table' : c.type === 'pic' || c.type === 'picture' ? 'image' : 'shape';
+            if (typeof c.x === 'number' && typeof c.y === 'number' && typeof c.w === 'number' && typeof c.h === 'number') {
+              elements.push({ kind, id, x: c.x * 0.75, y: c.y * 0.75, width: c.w * 0.75, height: c.h * 0.75 });
+            }
+            for (const cell of c.cells ?? []) {
+              elements.push({
+                kind: 'table-cell',
+                id: `${id}:${cell.row ?? 0}:${cell.col ?? 0}`,
+                row: cell.row,
+                col: cell.col,
+                x: cell.x * 0.75,
+                y: cell.y * 0.75,
+                width: cell.w * 0.75,
+                height: cell.h * 0.75,
+              });
+            }
+          }
+          return elements;
+        } catch {
+          return [];
+        }
       },
       async render(canvas, index, width, dpr) {
         signal?.throwIfAborted();

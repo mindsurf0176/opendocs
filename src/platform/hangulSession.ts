@@ -142,6 +142,8 @@ export class HangulSession {
       ? doc.getTextInCellByPath(sec, p, path, 0, doc.getCellParagraphLengthByPath(sec, p, path))
       : doc.getTextRange(sec, p, 0, doc.getParagraphLength(sec, p));
     const info = { text, astral: /[\u{10000}-\u{10FFFF}]/u.test(text) };
+    // Reconstruct from the live document instead of retaining every visited paragraph.
+    if (this.texts.size >= 512) this.texts.delete(this.texts.keys().next().value!);
     this.texts.set(key, info);
     return info;
   }
@@ -219,6 +221,7 @@ export class HangulSession {
         result.push({ text: run.text, x: run.x, y: run.y, width: run.w, height: run.h,
           fontSize: run.fontSize, fontFamily: run.fontFamily, color: run.textColor, source, cell });
       }
+      if (this.pages.size >= 4) this.pages.delete(this.pages.keys().next().value!);
       this.pages.set(pageIndex, result);
     } catch {
       // A renderer missing source metadata can still display its SVG. Never

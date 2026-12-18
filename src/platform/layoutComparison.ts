@@ -1,6 +1,7 @@
+import { comparePageDetails, runWarnings, type LayoutDiffDetail } from './layoutSignals';
 import type { ApplicationOutput } from './originalRender';
 import type { OpenDocument } from '../types/document';
-import type { OfficeLayout } from './officeLayout';
+import type { LayoutPageElement, OfficeLayout, PrintTextRun } from './officeLayout';
 import { currentPrintSource, getOriginalPrintSource, openPrintLayout } from './printExport';
 
 type Size = ReturnType<OfficeLayout['pageSize']>;
@@ -10,6 +11,7 @@ export interface ChangeArea {
 }
 export interface ComparedPage {
   index: number;
+  scale: number;
   before?: ImageData;
   after?: ImageData;
   difference?: ImageData;
@@ -18,6 +20,8 @@ export interface ComparedPage {
   afterSize?: Size;
   changedPixels: number;
   sizeChanged: boolean;
+  warnings?: string[];
+  details?: LayoutDiffDetail[];
 }
 
 export function comparisonGrid(a: Size, b: Size) {
@@ -194,7 +198,26 @@ export async function openComparison(
       const right = b && await raster(after, index, b, grid, signal);
       const difference = !summaryOnly && left && right ? new ImageData(grid.width, grid.height) : undefined;
       const changedPixels = left && right ? markDifferences(left.data, right.data, difference?.data) : 0;
-      return { index, before: summaryOnly ? undefined : left, after: summaryOnly ? undefined : right,
+      let warnings: string[] = [];
+      let details: LayoutDiffDetail[] = [];
+      if (!summaryOnly && (before.textRuns || before.pageElements) && (after.textRuns || after.pageElements)) {
+        try {
+          const oldRuns: readonly PrintTextRun[] = before.textRuns ? await before.textRuns(index) : [];
+          signal.throwIfAborted();
+          const newRuns: readonly PrintTextRun[] = after.textRuns ? await after.textRuns(index) : [];
+          signal.throwIfAborted();
+          const oldEls: readonly LayoutPageElement[] = before.pageElements ? await before.pageElements(index) : [];
+          signal.throwIfAborted();
+          const newEls: readonly LayoutPageElement[] = after.pageElements ? await after.pageElements(index) : [];
+          signal.throwIfAborted();
+          if (changedPixels) warnings = runWarnings(oldRuns, newRuns);
+          details = comparePageDetails(oldRuns, newRuns, oldEls, newEls);
+        } catch {
+          // Optional text/element extraction must never invalidate a pixel comparison.
+        }
+        signal.throwIfAborted();
+      }
+      return { index, scale: grid.scale, warnings, details, before: summaryOnly ? undefined : left, after: summaryOnly ? undefined : right,
         areas: difference && changedPixels ? changeAreas(difference) : [],
         difference, changedPixels, beforeSize: a, afterSize: b,
         sizeChanged: !a || !b || a.widthPt !== b.widthPt || a.heightPt !== b.heightPt };

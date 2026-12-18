@@ -52,7 +52,11 @@ async function openDeck(bytes: Uint8Array, factory?: NodeCanvasFactory) {
           release();
         }
       },
-      close: () => deck.close(),
+      close: () => {
+        canvas.width = 0;
+        canvas.height = 0;
+        deck.close();
+      },
     };
   }
   const { PptxPresentation, fontResolver } = await import('@silurus/ooxml/pptx');
@@ -68,7 +72,11 @@ async function openDeck(bytes: Uint8Array, factory?: NodeCanvasFactory) {
       if (deck.partFailures.length) throw new Error('일부 슬라이드 렌더링 오류');
       return runs;
     },
-    close: () => deck.destroy(),
+    close: () => {
+      canvas.width = 0;
+      canvas.height = 0;
+      deck.destroy();
+    },
   };
 }
 

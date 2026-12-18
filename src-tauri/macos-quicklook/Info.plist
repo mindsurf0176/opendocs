@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>ko</string>
+  <key>CFBundleDisplayName</key>
+  <string>OpenDocs Quick Look</string>
+  <key>CFBundleExecutable</key>
+  <string>OpenDocsQuickLook</string>
+  <key>CFBundleIdentifier</key>
+  <string>app.opendocs.editor.quicklook</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>OpenDocsQuickLook</string>
+  <key>CFBundlePackageType</key>
+  <string>XPC!</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.5.0</string>
+  <key>CFBundleVersion</key>
+  <string>0.5.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>NSExtension</key>
+  <dict>
+    <key>NSExtensionAttributes</key>
+    <dict>
+      <key>QLSupportedContentTypes</key>
+      <array>
+        <string>org.opendocs.hwpx</string>
+        <string>org.opendocs.hwp</string>
+      </array>
+      <key>QLSupportsSearchableItems</key>
+      <true/>
+    </dict>
+    <key>NSExtensionPointIdentifier</key>
+    <string>com.apple.quicklook.preview</string>
+    <key>NSExtensionPrincipalClass</key>
+    <string>OpenDocsQuickLook.PreviewProvider</string>
+  </dict>
+</dict>
+</plist>

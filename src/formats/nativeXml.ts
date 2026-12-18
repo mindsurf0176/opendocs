@@ -401,7 +401,14 @@ export async function serializeNative(
     if (format !== 'docx') return null;
     for (const [id, twips] of minimumLines) {
       const p = targets.get(id);
-      if (!p || !simpleBody(p, false) || p.parentElement?.localName !== 'body' ||
+      if (!p) return null;
+      const cell = p.parentElement?.localName === 'tc' && p.parentElement;
+      const singleCellLine = cell && cell.parentElement?.localName === 'tr' &&
+        !cell.getElementsByTagNameNS('*', 'vMerge').length &&
+        Array.from(cell.children).every(c => c === p || c.localName === 'tcPr') &&
+        Array.from(p.children).every(c => c.localName === 'pPr' || (c.localName === 'r' &&
+          Array.from(c.children).every(el => ['rPr','t'].includes(el.localName))));
+      if ((!singleCellLine && (!simpleBody(p, false) || p.parentElement?.localName !== 'body')) ||
           !Number.isInteger(twips) || twips <= 0 || twips > 2880) return null;
       const props = child(p, 'pPr') ?? create(p, 'pPr');
       // Keep explicit paragraph formatting intact, including existing spacing.

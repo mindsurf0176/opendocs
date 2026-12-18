@@ -1,3 +1,4 @@
+import { requiredXml } from './zipEntry';
 import JSZip from 'jszip';
 import type { AgentPatchOp } from '../agent/engine';
 import {
@@ -42,30 +43,27 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
   // Slide size in EMUs (default 16:9 widescreen 10" x 5.625" -> 9144000 x 5143500)
   let slideCx = 9144000;
   let slideCy = 5143500;
-  const presFile = zip.file('ppt/presentation.xml');
-  if (presFile) {
-    const presXml = await presFile.async('string');
-    const presDoc = new DOMParser().parseFromString(presXml, 'application/xml');
-    const sldSz = getLocalElements(presDoc, 'sldSz')[0];
-    if (sldSz) {
-      const cx = Number(sldSz.getAttribute('cx'));
-      const cy = Number(sldSz.getAttribute('cy'));
-      if (cx > 0 && cy > 0) {
-        slideCx = cx;
-        slideCy = cy;
-      }
+  const presDoc = await requiredXml(zip, 'ppt/presentation.xml', 'presentation');
+  const sldSz = getLocalElements(presDoc, 'sldSz')[0];
+  if (sldSz) {
+    const cx = Number(sldSz.getAttribute('cx'));
+    const cy = Number(sldSz.getAttribute('cy'));
+    if (cx > 0 && cy > 0) {
+      slideCx = cx;
+      slideCy = cy;
     }
   }
   const aspectRatio: '16:9' | '4:3' = slideCx / slideCy > 1.55 ? '16:9' : '4:3';
 
-  const slidePaths = await slidePathsInOrder(zip);
+  const slidePaths = await slidePathsInOrder(zip, presDoc);
 
   const slides: SlideData[] = [];
 
   for (let idx = 0; idx < slidePaths.length; idx++) {
     const slidePath = slidePaths[idx];
-    const slideXml = await zip.file(slidePath)!.async('string');
-    const doc = new DOMParser().parseFromString(slideXml, 'application/xml');
+    const doc = await requiredXml(zip, slidePath, 'sld');
+    if (!getLocalElements(doc, 'spTree').length)
+      throw Error('PPTX 슬라이드 본문을 찾지 못했습니다. (' + slidePath + ')');
 
     const { targets: relMap, notesPath } = await slideRelationships(zip, slidePath);
 
@@ -260,28 +258,7 @@ export async function parsePptx(bytes: Uint8Array): Promise<PresentationModel> {
     });
   }
 
-  if (slides.length === 0) {
-    slides.push({
-      id: 'slide-1',
-      background: '#ffffff',
-      elements: [
-        {
-          id: 's1-title',
-          type: 'text',
-          x: 8,
-          y: 28,
-          w: 84,
-          h: 22,
-          text: '새 프레젠테이션',
-          fontSize: 36,
-          bold: true,
-          align: 'center',
-          color: '#18181b',
-        },
-      ],
-      notes: '',
-    });
-  }
+  if (!slides.length) throw Error('PPTX에 열 수 있는 슬라이드가 없습니다. 원본 앱에서 슬라이드를 확인해 주세요.');
 
   const originalCopy = new Uint8Array(bytes);
   const preservedFeatures = await inspectOfficePreservedFeatures('pptx', originalCopy);

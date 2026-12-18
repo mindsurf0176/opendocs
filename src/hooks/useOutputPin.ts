@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { OpenDocument } from '../types/document';
-import { getOriginalPrintSource } from '../platform/printExport';
+import { getOriginalPrintSource } from '../platform/printSource';
 import {
   renderOriginalPdf, renderSource, type ApplicationOutput, type RenderSource,
 } from '../platform/originalRender';

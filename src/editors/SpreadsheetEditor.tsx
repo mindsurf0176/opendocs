@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bold,
@@ -29,11 +30,13 @@ import type {
   WorkbookModel,
 } from '../types/document';
 import {
+  parseCellRef,
   cellKey,
   colIndexToLetter,
   computeFillSeries,
   deleteSheetCol,
   deleteSheetRow,
+  editSheetCell,
   evaluateCellValue,
   formatCellDisplay,
   insertSheetCol,
@@ -41,12 +44,17 @@ import {
   inspectXlsxSaveStrategy,
   shiftFormulaRefs,
 } from '../formats/spreadsheet';
+import { highlightTarget, listenJump } from '../platform/documentJump';
+import { spreadsheetFormCandidates, type FormCandidate } from '../platform/formCandidates';
+import { loadDocViewState, saveDocViewState } from '../platform/docViewState';
+import { SmartFormGenericModal } from './SmartFormGenericModal';
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
 import { XlsxWysiwygOverlay } from '../components/XlsxWysiwygOverlay';
 
 interface SpreadsheetEditorProps {
   docId: string;
+  resumeEnabled?: boolean;
   format: DocumentFormat;
   dirty: boolean;
   model: WorkbookModel;
@@ -57,26 +65,27 @@ interface SpreadsheetEditorProps {
   onFindOpenChange: (open: boolean) => void;
 }
 
-const FILL_SWATCHES = [
-  { label: '없음', hex: '' },
-  { label: '연회색', hex: '#F1F5F9' },
-  { label: '연파랑', hex: '#EFF6FF' },
-  { label: '연초록', hex: '#ECFDF5' },
-  { label: '연노랑', hex: '#FEF9C3' },
-  { label: '연분홍', hex: '#FFE4E6' },
+const fillSwatches = () => [
+  { label: t('없음', 'None'), hex: '' },
+  { label: t('연회색', 'Light gray'), hex: '#F1F5F9' },
+  { label: t('연파랑', 'Light blue'), hex: '#EFF6FF' },
+  { label: t('연초록', 'Light green'), hex: '#ECFDF5' },
+  { label: t('연노랑', 'Light yellow'), hex: '#FEF9C3' },
+  { label: t('연분홍', 'Light pink'), hex: '#FFE4E6' },
 ];
 
-const TEXT_COLOR_SWATCHES = [
-  { label: '기본', hex: '' },
-  { label: '검정', hex: '#18181B' },
-  { label: '파랑', hex: '#1D4ED8' },
-  { label: '초록', hex: '#059669' },
-  { label: '빨강', hex: '#DC2626' },
-  { label: '주황', hex: '#D97706' },
+const textColorSwatches = () => [
+  { label: t('기본', 'Default'), hex: '' },
+  { label: t('검정', 'Black'), hex: '#18181B' },
+  { label: t('파랑', 'Blue'), hex: '#1D4ED8' },
+  { label: t('초록', 'Green'), hex: '#059669' },
+  { label: t('빨강', 'Red'), hex: '#DC2626' },
+  { label: t('주황', 'Orange'), hex: '#D97706' },
 ];
 
 export function SpreadsheetEditor({
   docId,
+  resumeEnabled = true,
   format,
   model,
   onChange,
@@ -86,9 +95,14 @@ export function SpreadsheetEditor({
   onFindOpenChange,
 }: SpreadsheetEditorProps) {
   const layoutBytes = format === 'xlsx' ? model.originalBytes : undefined;
-  const [layoutDocId, setLayoutDocId] = useState<string | null>(() =>
-    format === 'xlsx' && Boolean(model.originalBytes) ? docId : null,
-  );
+  const savedView = useMemo(() => (resumeEnabled ? loadDocViewState(docId) : undefined), [docId, resumeEnabled]);
+  const [layoutDocId, setLayoutDocId] = useState<string | null>(() => {
+    if (format === 'xlsx' && Boolean(model.originalBytes)) {
+      if (savedView?.viewMode === 'edit') return null;
+      return docId;
+    }
+    return null;
+  });
   const layoutActive = layoutDocId === docId && Boolean(layoutBytes) && !findOpen;
   const history = useUndoHistory(
     model,
@@ -107,8 +121,8 @@ export function SpreadsheetEditor({
   const sheetIdx = Math.min(model.activeSheetIndex, Math.max(0, model.sheets.length - 1));
   const sheet = model.sheets[sheetIdx];
 
-  const [selected, setSelected] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
-  const [rangeEnd, setRangeEnd] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
+  const [selected, setSelected] = useState<{ row: number; col: number }>(() => savedView?.cell ?? { row: 0, col: 0 });
+  const [rangeEnd, setRangeEnd] = useState<{ row: number; col: number }>(() => savedView?.rangeEnd ?? savedView?.cell ?? { row: 0, col: 0 });
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -133,6 +147,94 @@ export function SpreadsheetEditor({
     originCol: number;
     items: Array<{ rOff: number; cOff: number; raw: string; style?: SheetCellStyle }>;
   } | null>(null);
+
+  const pendingJumpRef = useRef<{ sheet?: number; cell?: string } | null>(null);
+
+  const jumpToCellRef = (cellStr: string) => {
+    if (!sheet) return;
+    const ref = parseCellRef(cellStr.toUpperCase());
+    if (!ref || ref.row < 0 || ref.col < 0 || ref.row >= sheet.rowCount || ref.col >= sheet.colCount) return;
+    const region = document.querySelector('[data-testid="xlsx-layout-view"] [role="region"]');
+    if (layoutActive && region) {
+      region.dispatchEvent(new CustomEvent('opendocs:restore-cell', { detail: ref }));
+      return;
+    }
+    setSelected(ref);
+    setRangeEnd(ref);
+    const grid = gridScrollRef.current;
+    if (!grid) return;
+    grid.scrollTop = Math.max(0, (ref.row - 3) * 32);
+    setScrollTop(grid.scrollTop);
+    requestAnimationFrame(() => {
+      const el = grid.querySelector<HTMLElement>('td[data-row="' + ref.row + '"][data-col="' + ref.col + '"]');
+      if (el?.isConnected) highlightTarget(el);
+    });
+  };
+
+  useEffect(() => listenJump(({ sheet: targetSheet, cell }) => {
+    if (editing) return;
+    if (targetSheet && targetSheet >= 1 && targetSheet <= model.sheets.length && targetSheet - 1 !== sheetIdx) {
+      pendingJumpRef.current = { sheet: targetSheet, cell };
+      onSelectSheet(targetSheet - 1);
+      return;
+    }
+    if (cell) jumpToCellRef(cell);
+  }), [sheet, sheetIdx, model.sheets.length, editing, layoutActive, onSelectSheet]);
+
+  useEffect(() => {
+    const pending = pendingJumpRef.current;
+    if (!pending) return;
+    if (pending.sheet && pending.sheet - 1 !== sheetIdx) return;
+    pendingJumpRef.current = null;
+    if (pending.cell) {
+      requestAnimationFrame(() => jumpToCellRef(pending.cell!));
+    }
+  }, [sheetIdx, sheet]);
+
+  const initialRestoredRef = useRef(false);
+  useEffect(() => {
+    if (!resumeEnabled || initialRestoredRef.current) return;
+    initialRestoredRef.current = true;
+    if (savedView?.sheet !== undefined && savedView.sheet >= 0 && savedView.sheet < model.sheets.length && savedView.sheet !== sheetIdx) {
+      onSelectSheet(savedView.sheet);
+    }
+    if (!layoutActive && gridScrollRef.current && (savedView?.scrollTop !== undefined || savedView?.scrollLeft !== undefined)) {
+      const grid = gridScrollRef.current;
+      requestAnimationFrame(() => {
+        if (savedView.scrollTop !== undefined) {
+          grid.scrollTop = savedView.scrollTop;
+          setScrollTop(savedView.scrollTop);
+        }
+        if (savedView.scrollLeft !== undefined) grid.scrollLeft = savedView.scrollLeft;
+      });
+    }
+  }, [resumeEnabled, savedView, layoutActive, model.sheets.length, sheetIdx, onSelectSheet]);
+
+  useEffect(() => {
+    if (!resumeEnabled) return;
+    saveDocViewState(docId, {
+      viewMode: layoutActive ? 'layout' : 'edit',
+      sheet: sheetIdx,
+      cell: selected,
+      rangeEnd,
+    });
+  }, [docId, resumeEnabled, layoutActive, sheetIdx, selected, rangeEnd]);
+
+  const spreadsheetFields = useMemo(() => spreadsheetFormCandidates(model), [model]);
+  const applySpreadsheetFormUpdates = (updates: Array<{ field: FormCandidate; value: string }>) => {
+    const nextSheets = model.sheets.map((s) => ({ ...s, cells: { ...s.cells } }));
+    let changed = false;
+    for (const { field, value } of updates) {
+      const sIdx = (field.sheet ?? 1) - 1;
+      const targetSheet = nextSheets[sIdx];
+      if (!targetSheet || field.row < 0 || field.col < 0) continue;
+      const before = targetSheet.cells[cellKey(field.row, field.col)]?.raw ?? '';
+      if (value === before) continue;
+      editSheetCell(targetSheet, field.row, field.col, value, before);
+      changed = true;
+    }
+    if (changed) history.push({ ...model, sheets: nextSheets });
+  };
 
   const selectedKey = cellKey(selected.row, selected.col);
   const selectedCell: SheetCell | undefined = sheet?.cells[selectedKey];
@@ -788,9 +890,9 @@ export function SpreadsheetEditor({
       data-testid="xlsx-mode-layout"
       className="toolbar-btn shrink-0"
       onClick={switchToLayout}
-      title="원본 양식으로 돌아가기"
+      title={t('원본 양식으로 돌아가기', 'Return to original layout')}
     >
-      <Eye className="w-3.5 h-3.5" /> ← 원본 양식
+      <Eye className="w-3.5 h-3.5" /> {t('← 원본 양식', '← Original layout')}
     </button>
   ) : null;
 
@@ -819,8 +921,8 @@ export function SpreadsheetEditor({
             onClick={history.undo}
             disabled={!history.canUndo}
             className="toolbar-icon-btn disabled:opacity-35"
-            title="실행 취소 (Cmd/Ctrl+Z)"
-            aria-label="실행 취소"
+            title={t('실행 취소 (Cmd/Ctrl+Z)', 'Undo (Cmd/Ctrl+Z)')}
+            aria-label={t('실행 취소', 'Undo')}
           >
             <Undo2 className="w-4 h-4" />
           </button>
@@ -829,8 +931,8 @@ export function SpreadsheetEditor({
             onClick={history.redo}
             disabled={!history.canRedo}
             className="toolbar-icon-btn disabled:opacity-35"
-            title="다시 실행 (Cmd/Ctrl+Shift+Z)"
-            aria-label="다시 실행"
+            title={t('다시 실행 (Cmd/Ctrl+Shift+Z)', 'Redo (Cmd/Ctrl+Shift+Z)')}
+            aria-label={t('다시 실행', 'Redo')}
           >
             <Redo2 className="w-4 h-4" />
           </button>
@@ -839,12 +941,23 @@ export function SpreadsheetEditor({
             <>
               <div className="toolbar-divider" />
               <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium shrink-0">
-                원본 양식 편집
+                {t('원본 양식 편집', 'Edit original layout')}
               </span>
             </>
           )}
 
           <div className="flex-1" />
+
+          {spreadsheetFields.length > 0 && (
+            <SmartFormGenericModal
+              fields={spreadsheetFields}
+              onApply={applySpreadsheetFormUpdates}
+              onJump={(f) => {
+                if (f.sheet && f.sheet - 1 !== sheetIdx) onSelectSheet(f.sheet - 1);
+                if (f.cell) requestAnimationFrame(() => jumpToCellRef(f.cell!));
+              }}
+            />
+          )}
 
           <button
             type="button"
@@ -852,17 +965,17 @@ export function SpreadsheetEditor({
             data-testid="xlsx-mode-edit"
             onClick={switchToEdit}
             className="toolbar-btn shrink-0"
-            title="셀 서식·병합·행/열 삽입·틀 고정 편집"
+            title={t('셀 서식·병합·행/열 삽입·틀 고정 편집', 'Format cells, merge, insert rows or columns and freeze panes')}
           >
             <Edit3 className="w-3.5 h-3.5" />
-            <span>서식·구조 편집</span>
+            <span>{t('서식·구조 편집', 'Format & structure')}</span>
           </button>
           <button
             type="button"
             onClick={() => onFindOpenChange(!findOpen)}
             className={`toolbar-icon-btn ${findOpen ? 'active' : ''}`}
-            title="찾기/바꾸기 (Cmd/Ctrl+F)"
-            aria-label="찾기"
+            title={t('찾기/바꾸기 (Cmd/Ctrl+F)', 'Find and replace (Cmd/Ctrl+F)')}
+            aria-label={t('찾기', 'Find')}
           >
             <Search className="w-4 h-4" />
           </button>
@@ -934,8 +1047,8 @@ export function SpreadsheetEditor({
           onClick={history.undo}
           disabled={!history.canUndo}
           className="toolbar-icon-btn disabled:opacity-35"
-          title="실행 취소 (Cmd/Ctrl+Z)"
-          aria-label="실행 취소"
+          title={t('실행 취소 (Cmd/Ctrl+Z)', 'Undo (Cmd/Ctrl+Z)')}
+          aria-label={t('실행 취소', 'Undo')}
         >
           <Undo2 className="w-4 h-4" />
         </button>
@@ -944,8 +1057,8 @@ export function SpreadsheetEditor({
           onClick={history.redo}
           disabled={!history.canRedo}
           className="toolbar-icon-btn disabled:opacity-35"
-          title="다시 실행 (Cmd/Ctrl+Shift+Z)"
-          aria-label="다시 실행"
+          title={t('다시 실행 (Cmd/Ctrl+Shift+Z)', 'Redo (Cmd/Ctrl+Shift+Z)')}
+          aria-label={t('다시 실행', 'Redo')}
         >
           <Redo2 className="w-4 h-4" />
         </button>
@@ -954,7 +1067,7 @@ export function SpreadsheetEditor({
 
         {model.layoutLocked && (
           <span role="status" className="text-xs text-[var(--text-secondary)]">
-            셀 서식이나 시트 구조를 바꾸려면 원본 고정을 해제하세요.
+            {t('셀 서식이나 시트 구조를 바꾸려면 원본 고정을 해제하세요.', 'Unlock the original layout to change formatting or sheet structure.')}
           </span>
         )}
         <fieldset disabled={model.layoutLocked} className="contents disabled:hidden">
@@ -962,8 +1075,8 @@ export function SpreadsheetEditor({
           type="button"
           onClick={() => toggleStyle({ bold: !selectedCell?.style?.bold })}
           className={`toolbar-icon-btn ${selectedCell?.style?.bold ? 'active' : ''}`}
-          title="굵게"
-          aria-label="굵게"
+          title={t('굵게', 'Bold')}
+          aria-label={t('굵게', 'Bold')}
         >
           <Bold className="w-4 h-4" />
         </button>
@@ -971,8 +1084,8 @@ export function SpreadsheetEditor({
           type="button"
           onClick={() => toggleStyle({ italic: !selectedCell?.style?.italic })}
           className={`toolbar-icon-btn ${selectedCell?.style?.italic ? 'active' : ''}`}
-          title="기울임"
-          aria-label="기울임"
+          title={t('기울임', 'Italic')}
+          aria-label={t('기울임', 'Italic')}
         >
           <Italic className="w-4 h-4" />
         </button>
@@ -983,8 +1096,8 @@ export function SpreadsheetEditor({
           type="button"
           onClick={() => toggleStyle({ align: 'left' })}
           className={`toolbar-icon-btn ${selectedCell?.style?.align === 'left' ? 'active' : ''}`}
-          title="왼쪽 정렬"
-          aria-label="왼쪽 정렬"
+          title={t('왼쪽 정렬', 'Align left')}
+          aria-label={t('왼쪽 정렬', 'Align left')}
         >
           <AlignLeft className="w-4 h-4" />
         </button>
@@ -992,8 +1105,8 @@ export function SpreadsheetEditor({
           type="button"
           onClick={() => toggleStyle({ align: 'center' })}
           className={`toolbar-icon-btn ${selectedCell?.style?.align === 'center' ? 'active' : ''}`}
-          title="가운데 정렬"
-          aria-label="가운데 정렬"
+          title={t('가운데 정렬', 'Center')}
+          aria-label={t('가운데 정렬', 'Center')}
         >
           <AlignCenter className="w-4 h-4" />
         </button>
@@ -1001,18 +1114,18 @@ export function SpreadsheetEditor({
           type="button"
           onClick={() => toggleStyle({ align: 'right' })}
           className={`toolbar-icon-btn ${selectedCell?.style?.align === 'right' ? 'active' : ''}`}
-          title="오른쪽 정렬"
-          aria-label="오른쪽 정렬"
+          title={t('오른쪽 정렬', 'Align right')}
+          aria-label={t('오른쪽 정렬', 'Align right')}
         >
           <AlignRight className="w-4 h-4" />
         </button>
 
         <div className="toolbar-divider" />
 
-        <div className="flex items-center gap-1" title="글자 색">
-          {TEXT_COLOR_SWATCHES.map((sw) => (
+        <div className="flex items-center gap-1" title={t('글자 색', 'Text color')}>
+          {textColorSwatches().map((sw) => (
             <button
-              key={`fg-${sw.label}`}
+              key={`fg-${sw.hex}`}
               type="button"
               onClick={() => toggleStyle({ color: sw.hex })}
               className="w-4 h-4 rounded-full border border-black/20 shrink-0 flex items-center justify-center text-[9px] font-bold"
@@ -1020,8 +1133,8 @@ export function SpreadsheetEditor({
                 backgroundColor: sw.hex || '#ffffff',
                 color: sw.hex ? '#ffffff' : '#18181B',
               }}
-              title={`글자 색: ${sw.label}`}
-              aria-label={`글자 색 ${sw.label}`}
+              title={t(`글자 색: ${sw.label}`, `Text color: ${sw.label}`)}
+              aria-label={t(`글자 색 ${sw.label}`, `Text color ${sw.label}`)}
             >
               {sw.hex ? '' : 'A'}
             </button>
@@ -1030,16 +1143,16 @@ export function SpreadsheetEditor({
 
         <div className="toolbar-divider" />
 
-        <div className="flex items-center gap-1" title="셀 배경색">
-          {FILL_SWATCHES.map((sw) => (
+        <div className="flex items-center gap-1" title={t('셀 배경색', 'Cell fill')}>
+          {fillSwatches().map((sw) => (
             <button
-              key={sw.label}
+              key={`bg-${sw.hex}`}
               type="button"
               onClick={() => toggleStyle({ bg: sw.hex })}
               className="w-4 h-4 rounded border border-black/20 shrink-0"
               style={{ backgroundColor: sw.hex || '#ffffff' }}
-              title={`배경: ${sw.label}`}
-              aria-label={`배경 ${sw.label}`}
+              title={t(`배경: ${sw.label}`, `Fill: ${sw.label}`)}
+              aria-label={t(`배경 ${sw.label}`, `Fill ${sw.label}`)}
             />
           ))}
         </div>
@@ -1047,7 +1160,7 @@ export function SpreadsheetEditor({
         <div className="toolbar-divider" />
 
         <select
-          aria-label="숫자 서식"
+          aria-label={t('숫자 서식', 'Number format')}
           data-testid="sheet-numfmt-select"
           value={selectedCell?.style?.numFmt ?? 'general'}
           onChange={(e) => {
@@ -1055,13 +1168,13 @@ export function SpreadsheetEditor({
             toggleStyle({ numFmt: val === 'general' ? undefined : val });
           }}
           className="h-7 px-1.5 text-xs rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] outline-none shrink-0"
-          title="숫자 서식"
+          title={t('숫자 서식', 'Number format')}
         >
-          <option value="general">일반</option>
-          <option value="number">천단위 (1,234)</option>
-          <option value="currency_krw">원화 (₩1,234)</option>
-          <option value="currency_usd">달러 ($1,234.00)</option>
-          <option value="percent">백분율 (12.3%)</option>
+          <option value="general">{t('일반', 'General')}</option>
+          <option value="number">{t('천단위 (1,234)', 'Thousands (1,234)')}</option>
+          <option value="currency_krw">{t('원화 (₩1,234)', 'Won (₩1,234)')}</option>
+          <option value="currency_usd">{t('달러 ($1,234.00)', 'Dollar ($1,234.00)')}</option>
+          <option value="percent">{t('백분율 (12.3%)', 'Percent (12.3%)')}</option>
         </select>
 
         <div className="toolbar-divider" />
@@ -1071,17 +1184,17 @@ export function SpreadsheetEditor({
           onClick={toggleMergeSelection}
           disabled={!hasRangeOrMerge}
           className="toolbar-btn disabled:opacity-40"
-          title="선택 범위 셀 병합 또는 해제 (Shift+클릭으로 범위 선택)"
+          title={t('선택 범위 셀 병합 또는 해제 (Shift+클릭으로 범위 선택)', 'Merge or unmerge cells (Shift+click to select a range)')}
         >
           <Combine className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">셀 병합</span>
+          <span className="hidden md:inline">{t('셀 병합', 'Merge cells')}</span>
         </button>
         <button
           type="button"
           onClick={() => sortActiveColumn(true)}
           className="toolbar-icon-btn"
-          title="현재 열 오름차순 정렬"
-          aria-label="오름차순 정렬"
+          title={t('현재 열 오름차순 정렬', 'Sort column ascending')}
+          aria-label={t('오름차순 정렬', 'Sort ascending')}
         >
           <ArrowDownAZ className="w-4 h-4" />
         </button>
@@ -1089,8 +1202,8 @@ export function SpreadsheetEditor({
           type="button"
           onClick={() => sortActiveColumn(false)}
           className="toolbar-icon-btn"
-          title="현재 열 내림차순 정렬"
-          aria-label="내림차순 정렬"
+          title={t('현재 열 내림차순 정렬', 'Sort column descending')}
+          aria-label={t('내림차순 정렬', 'Sort descending')}
         >
           <ArrowUpZA className="w-4 h-4" />
         </button>
@@ -1101,9 +1214,9 @@ export function SpreadsheetEditor({
           type="button"
           onClick={() => updateSheet((s) => insertSheetRow(s, selected.row))}
           className="toolbar-btn"
-          title="선택한 행 위에 빈 행 삽입"
+          title={t('선택한 행 위에 빈 행 삽입', 'Insert a blank row above')}
         >
-          <span>행 삽입</span>
+          <span>{t('행 삽입', 'Insert row')}</span>
         </button>
         <button
           type="button"
@@ -1115,17 +1228,17 @@ export function SpreadsheetEditor({
           }}
           disabled={sheet.rowCount <= 1}
           className="toolbar-btn text-rose-600 disabled:opacity-35"
-          title="선택한 행 삭제"
+          title={t('선택한 행 삭제', 'Delete selected row')}
         >
-          <span>행 삭제</span>
+          <span>{t('행 삭제', 'Delete row')}</span>
         </button>
         <button
           type="button"
           onClick={() => updateSheet((s) => insertSheetCol(s, selected.col))}
           className="toolbar-btn"
-          title="선택한 열 왼쪽에 빈 열 삽입"
+          title={t('선택한 열 왼쪽에 빈 열 삽입', 'Insert a blank column to the left')}
         >
-          <span>열 삽입</span>
+          <span>{t('열 삽입', 'Insert column')}</span>
         </button>
         <button
           type="button"
@@ -1137,19 +1250,19 @@ export function SpreadsheetEditor({
           }}
           disabled={sheet.colCount <= 1}
           className="toolbar-btn text-rose-600 disabled:opacity-35"
-          title="선택한 열 삭제"
+          title={t('선택한 열 삭제', 'Delete selected column')}
         >
-          <span>열 삭제</span>
+          <span>{t('열 삭제', 'Delete column')}</span>
         </button>
         <button
           type="button"
           data-testid="sheet-freeze-toggle"
           onClick={() => updateSheet((s) => ({ ...s, freezeTopRow: !s.freezeTopRow }))}
           className={`toolbar-btn ${sheet.freezeTopRow ? 'bg-blue-50 dark:bg-blue-950/40 text-[var(--accent)] border border-[var(--accent)]/40' : ''}`}
-          title="첫 행 틀 고정"
+          title={t('첫 행 틀 고정', 'Freeze top row')}
         >
           <PanelTop className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">첫 행 고정</span>
+          <span className="hidden lg:inline">{t('첫 행 고정', 'Freeze top row')}</span>
         </button>
 
         <div className="toolbar-divider" />
@@ -1160,7 +1273,7 @@ export function SpreadsheetEditor({
           className="toolbar-btn"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>행 +10</span>
+          <span>{t('행 +10', '+10 rows')}</span>
         </button>
         <button
           type="button"
@@ -1168,18 +1281,29 @@ export function SpreadsheetEditor({
           className="toolbar-btn"
         >
           <Plus className="w-3.5 h-3.5" />
-          <span>열 +4</span>
+          <span>{t('열 +4', '+4 columns')}</span>
         </button>
         </fieldset>
 
         <div className="flex-1" />
 
+        {spreadsheetFields.length > 0 && (
+          <SmartFormGenericModal
+            fields={spreadsheetFields}
+            onApply={applySpreadsheetFormUpdates}
+            onJump={(f) => {
+              if (f.sheet && f.sheet - 1 !== sheetIdx) onSelectSheet(f.sheet - 1);
+              if (f.cell) requestAnimationFrame(() => jumpToCellRef(f.cell!));
+            }}
+          />
+        )}
+
         <button
           type="button"
           onClick={() => onFindOpenChange(!findOpen)}
           className={`toolbar-icon-btn ${findOpen ? 'active' : ''}`}
-          title="찾기/바꾸기 (Cmd/Ctrl+F)"
-          aria-label="찾기"
+          title={t('찾기/바꾸기 (Cmd/Ctrl+F)', 'Find and replace (Cmd/Ctrl+F)')}
+          aria-label={t('찾기', 'Find')}
         >
           <Search className="w-4 h-4" />
         </button>
@@ -1222,7 +1346,7 @@ export function SpreadsheetEditor({
               moveSelection(1, 0);
             }
           }}
-          placeholder="값 또는 수식 입력 (예: =SUM(B2:B5), =VLOOKUP(...), =SUMIF(...))…"
+          placeholder={t('값 또는 수식 입력 (예: =SUM(B2:B5), =VLOOKUP(...), =SUMIF(...))…', 'Enter a value or formula (e.g. =SUM(B2:B5), =VLOOKUP(...), =SUMIF(...))…')}
           className="flex-1 h-7 px-2.5 text-sm font-mono rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent)]"
         />
         {selectedCell?.raw.startsWith('=') && (
@@ -1242,9 +1366,9 @@ export function SpreadsheetEditor({
           <span>
             {saveStrategy.reason ? `${saveStrategy.reason} ` : ''}
             {saveStrategy.preservedFeatures.length > 0 && <>
-              <strong>{saveStrategy.preservedFeatures.join(', ')}</strong> 서식이 달라질 수 있습니다.{' '}
+              <strong>{saveStrategy.preservedFeatures.join(', ')}</strong> {t('서식이 달라질 수 있습니다.', 'Formatting may change.')}{' '}
             </>}
-            이 변경은 변환 사본으로 저장해 주세요.
+            {t('이 변경은 변환 사본으로 저장해 주세요.', 'Save this change as a converted copy.')}
           </span>
         </div>
       )}
@@ -1253,7 +1377,14 @@ export function SpreadsheetEditor({
       <div
         ref={gridScrollRef}
         onScroll={(e) => {
-          if (useVirtual) setScrollTop((e.currentTarget as HTMLDivElement).scrollTop);
+          const el = e.currentTarget as HTMLDivElement;
+          if (useVirtual) setScrollTop(el.scrollTop);
+          if (resumeEnabled) {
+            saveDocViewState(docId, {
+              scrollTop: Math.round(el.scrollTop),
+              scrollLeft: Math.round(el.scrollLeft),
+            });
+          }
         }}
         className="flex-1 min-h-0 overflow-auto outline-none"
         tabIndex={0}
@@ -1272,7 +1403,7 @@ export function SpreadsheetEditor({
                     col: Math.max(0, sheet.colCount - 1),
                   });
                 }}
-                title="전체 시트 선택"
+                title={t('전체 시트 선택', 'Select entire sheet')}
                 className="sticky top-0 left-0 z-30 w-11 h-7 bg-[var(--surface-muted)] border-b border-r border-[var(--border)] text-[11px] font-medium text-[var(--text-secondary)] cursor-pointer hover:bg-blue-50/70 dark:hover:bg-blue-950/40"
               />
               {Array.from({ length: sheet.colCount }, (_, c) => {
@@ -1299,7 +1430,7 @@ export function SpreadsheetEditor({
                       onPointerDown={(e) => startColResize(e, c)}
                       onClick={(e) => e.stopPropagation()}
                       className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-[var(--accent)]/60"
-                      title="드래그해 열 너비 조절"
+                      title={t('드래그해 열 너비 조절', 'Drag to resize column')}
                     />}
                   </th>
                 );
@@ -1329,7 +1460,7 @@ export function SpreadsheetEditor({
                         setSelected({ row: r, col: 0 });
                         setRangeEnd({ row: r, col: Math.max(0, sheet.colCount - 1) });
                       }}
-                      title={`${r + 1}행 전체 선택`}
+                      title={t(`${r + 1}행 전체 선택`, `Select entire row ${r + 1}`)}
                       className={`sticky left-0 ${frozenRow ? 'top-7 z-[25]' : 'z-10'} w-11 h-8 border-b border-r border-[var(--border)] text-[11px] font-mono text-center tabular-nums cursor-pointer ${
                         rowInSel
                           ? 'bg-blue-50 dark:bg-blue-950/50 text-[var(--accent)] font-semibold'
@@ -1431,7 +1562,7 @@ export function SpreadsheetEditor({
                             <div
                               data-testid="sheet-fill-handle"
                               onPointerDown={startFillDrag}
-                              title="드래그해 수식·연속 데이터 채우기"
+                              title={t('드래그해 수식·연속 데이터 채우기', 'Drag to fill formulas or series')}
                               className="absolute -bottom-1 -right-1 w-2.5 h-2.5 bg-[var(--accent)] border border-white rounded-[1px] cursor-crosshair z-20"
                             />
                           )}
@@ -1476,7 +1607,7 @@ export function SpreadsheetEditor({
                     setRenamingSheetIdx(null);
                   }
                 }}
-                aria-label="시트 이름 변경"
+                aria-label={t('시트 이름 변경', 'Rename sheet')}
                 className="w-28 px-2 py-1 rounded-md text-xs font-medium bg-[var(--surface)] text-[var(--text-primary)] border border-[var(--accent)] outline-none shrink-0"
               />
             );
@@ -1496,7 +1627,7 @@ export function SpreadsheetEditor({
                 setRenamingSheetIdx(idx);
                 setRenameDraft(s.name);
               }}
-              title={model.layoutLocked ? '시트 전환' : '클릭해 전환 · 더블클릭해 시트 이름 변경'}
+              title={model.layoutLocked ? t('시트 전환', 'Switch sheet') : t('클릭해 전환 · 더블클릭해 시트 이름 변경', 'Click to switch · Double-click to rename')}
               className={`px-3 py-1 rounded-md text-xs font-medium transition-colors shrink-0 ${
                 active
                   ? 'bg-[var(--surface)] text-[var(--accent)] border border-[var(--border)] shadow-2xs'
@@ -1512,8 +1643,8 @@ export function SpreadsheetEditor({
           onClick={addSheet}
           disabled={model.layoutLocked}
           className="disabled:opacity-35 p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--surface)]"
-          title="새 시트 추가"
-          aria-label="새 시트 추가"
+          title={t('새 시트 추가', 'Add sheet')}
+          aria-label={t('새 시트 추가', 'Add sheet')}
         >
           <Plus className="w-3.5 h-3.5" />
         </button>
@@ -1523,8 +1654,8 @@ export function SpreadsheetEditor({
             onClick={removeActiveSheet}
             disabled={model.layoutLocked}
             className="disabled:opacity-35 p-1.5 rounded-md text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-            title="현재 시트 삭제"
-            aria-label="현재 시트 삭제"
+            title={t('현재 시트 삭제', 'Delete current sheet')}
+            aria-label={t('현재 시트 삭제', 'Delete current sheet')}
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>

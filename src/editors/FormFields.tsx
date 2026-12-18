@@ -1,3 +1,5 @@
+import { SmartFields } from './SmartFields';
+import { t } from '../i18n';
 import { useEffect, useState } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { NativeRich } from '../formats/nativeRich';
@@ -35,23 +37,24 @@ export function FormFields({ editor, native }: { editor: Editor; native: NativeR
   };
   return (
     <div className="flex flex-wrap shrink-0 gap-2 px-3 py-2 text-xs items-center border-b border-[var(--border)] bg-[var(--surface)]">
+      <SmartFields editor={editor} native={native} select={select} />
       <select
         className="max-w-[30%] sm:max-w-44 rounded border border-[var(--border)] bg-[var(--surface)] p-1.5"
-        aria-label="작성할 칸"
+        aria-label={t('작성할 칸', 'Fields to fill')}
         value={field.id}
         onChange={(e) => select(e.target.value)}
       >
         {entries.map((p, i) => (
           <option key={p.id} value={p.id}>
-            {i + 1}. {p.cell!.row + 1}행 {p.cell!.col + 1}열 · {p.text.slice(0, 16) || '빈 칸'}
+            {i + 1}. {t(`${p.cell!.row + 1}행 ${p.cell!.col + 1}열`, `Row ${p.cell!.row + 1}, column ${p.cell!.col + 1}`)} · {p.text.slice(0, 16) || t('빈 칸', 'Empty field')}
           </option>
         ))}
       </select>
       <input
         className="min-w-20 flex-1 px-2 py-1.5 rounded border border-[var(--border)] bg-[var(--paper)]"
         key={field.id}
-        aria-label="칸 내용"
-        placeholder="칸에 넣을 내용"
+        aria-label={t('칸 내용', 'Field content')}
+        placeholder={t('칸에 넣을 내용', 'Enter text')}
         value={field.text}
         disabled={pos == null || node?.textContent !== field.text}
         onChange={(e) => {
@@ -64,29 +67,29 @@ export function FormFields({ editor, native }: { editor: Editor; native: NativeR
         <button
           type="button"
           className="toolbar-btn"
-          aria-label="글자 줄이기"
+          aria-label={t('글자 줄이기', 'Decrease text size')}
           disabled={!field.text || pt <= 5}
           onClick={() => {
             select(field.id);
             setSize(Math.max(5, pt - 1));
           }}
         >
-          가−
+          {t('가−', 'A−')}
         </button>
         <button
           type="button"
           className="toolbar-btn"
-          aria-label="글자 키우기"
+          aria-label={t('글자 키우기', 'Increase text size')}
           disabled={!field.text || pt >= 100}
           onClick={() => {
             select(field.id);
             setSize(pt + 1);
           }}
         >
-          가+
+          {t('가+', 'A+')}
         </button>
       </div>
-      <span className="hidden sm:inline text-[var(--text-secondary)]">자동 줄바꿈 · 저장 전 배치 검사</span>
+      <span className="hidden sm:inline text-[var(--text-secondary)]">{t('자동 줄바꿈 · 저장 전 배치 검사', 'Wrap text · Check layout before saving')}</span>
     </div>
   );
 }

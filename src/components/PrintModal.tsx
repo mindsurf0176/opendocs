@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileOutput, Printer, X, Loader2, Columns2 } from 'lucide-react';
 import { LayoutComparison } from './LayoutComparison';
@@ -16,7 +17,7 @@ import {
 } from '../platform/printExport';
 import { createOriginalOfficePrintPdf } from '../platform/printPdf';
 import { PrintPageRangeError, validatePrintPageRange } from '../platform/printPageRange';
-import { isTauriRuntime, saveBytesToDisk } from '../platform/fileSystem';
+import { isTauriRuntime, isIosTauriRuntime, saveBytesToDisk } from '../platform/fileSystem';
 
 interface PrintModalProps {
   open: boolean;
@@ -55,7 +56,7 @@ export function PrintModal({
   const [confirmedFallback, setConfirmedFallback] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportMessage, setExportMessage] = useState('');
-  const isMacApp = isTauriRuntime() && /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
+  const isMacApp = isTauriRuntime() && !isIosTauriRuntime() && /Macintosh/.test(navigator.userAgent);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const nativePagination = useRef<{ html: string; bytes: Uint8Array } | undefined>(undefined);
   const hasOriginalOffice = canPrintOriginal(doc);
@@ -106,7 +107,7 @@ export function PrintModal({
       controller.signal.throwIfAborted();
       if (built.pageCount !== undefined) return built;
       if (!isMacApp) {
-        if (settings.pageRange) throw new PrintPageRangeError(undefined, '이 문서의 페이지 범위는 시스템 인쇄 창에서 지정하세요.');
+        if (settings.pageRange) throw new PrintPageRangeError(undefined, t('이 문서의 페이지 범위는 시스템 인쇄 창에서 지정하세요.', "Choose a page range in the system print dialog."));
         return built;
       }
       const bytes = nativePagination.current?.html === built.html ? nativePagination.current.bytes
@@ -194,7 +195,7 @@ export function PrintModal({
     try {
       const bytes = pdfBytes ?? await createOriginalOfficePrintPdf(officePages!);
       const stem = doc.name.replace(/\.[^./]+$/, '');
-      const filename = output?.origin === 'reference' ? stem + '-참고.pdf' : stem + (doc.format === 'pdf' ? '-print' : '') + '.pdf';
+      const filename = output?.origin === 'reference' ? stem + t('-참고.pdf', "-reference.pdf") : stem + (doc.format === 'pdf' ? '-print' : '') + '.pdf';
       const { nativePath } = await saveBytesToDisk(filename, bytes, {
         forceSaveAs: true,
         protectedPath: doc.nativePath,
@@ -205,13 +206,13 @@ export function PrintModal({
         try {
           const { invoke } = await import('@tauri-apps/api/core');
           await invoke('open_print_pdf', { path: nativePath });
-          setExportMessage('PDF를 저장했습니다. 미리보기 앱에서 인쇄할 수 있습니다.');
+          setExportMessage(t('PDF를 저장했습니다. 미리보기 앱에서 인쇄할 수 있습니다.', "PDF saved. You can print it in Preview."));
         } catch {
-          setExportMessage('PDF를 저장했지만 미리보기 앱을 열지 못했습니다. 저장한 PDF를 직접 열어 주세요.');
+          setExportMessage(t('PDF를 저장했지만 미리보기 앱을 열지 못했습니다. 저장한 PDF를 직접 열어 주세요.', "PDF saved. Open the saved PDF to print it."));
         }
       }
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) setExportMessage('PDF를 저장하지 못했습니다.');
+      if (!(error instanceof DOMException && error.name === 'AbortError')) setExportMessage(t('PDF를 저장하지 못했습니다.', "Could not save the PDF."));
     } finally {
       setExporting(false);
     }
@@ -231,7 +232,7 @@ export function PrintModal({
   return (
     <div
       role="dialog"
-      aria-label="인쇄 미리보기 및 설정"
+      aria-label={t("인쇄 미리보기 및 설정", "Print preview and settings")}
       data-testid="print-modal"
       className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-6"
       onClick={onClose}
@@ -244,7 +245,7 @@ export function PrintModal({
           <div className="flex min-w-0 items-center gap-2">
             <Printer className="w-4 h-4 text-[var(--accent)]" />
             <h2 className="text-sm font-semibold shrink-0">
-              {output?.origin === 'reference' ? '참고 PDF' : appMode ? '원본 앱 출력' : '인쇄 미리보기 및 설정'}
+              {output?.origin === 'reference' ? t('참고 PDF', "Reference PDF") : appMode ? t('원본 앱 출력', "Original app output") : t('인쇄 미리보기 및 설정', "Print preview and settings")}
             </h2>
             <span className="text-xs text-[var(--text-secondary)] truncate max-w-[260px]">
               · {doc.name}
@@ -254,7 +255,7 @@ export function PrintModal({
             type="button"
             onClick={onClose}
             className="toolbar-icon-btn"
-            aria-label="인쇄 창 닫기"
+            aria-label={t("인쇄 창 닫기", "Close print dialog")}
           >
             <X className="w-4 h-4" />
           </button>
@@ -266,23 +267,23 @@ export function PrintModal({
             {loading && (
               <div className="absolute inset-0 z-10 bg-white/60 dark:bg-black/40 flex items-center justify-center gap-2 text-xs text-[var(--text-secondary)]">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>인쇄 미리보기 준비 중…</span>
+                <span>{t("인쇄 미리보기 준비 중…", "Preparing preview…")}</span>
               </div>
             )}
             {previewFailed && (
               <p role="alert" className="absolute inset-0 z-10 grid place-items-center px-4 text-center text-xs text-[var(--text-secondary)]">
-                인쇄 미리보기를 준비할 수 없습니다.
+                {t("인쇄 미리보기를 준비할 수 없습니다.", "Preview is unavailable.")}
               </p>
             )}
             {appMode && !output ? (
               <div className="self-center text-center text-sm max-w-xs space-y-2">
                 <FileOutput className="mx-auto w-8 h-8 text-[var(--accent)]" />
                 <h3 className="font-semibold">
-                  {doc.format === 'hwp' || doc.format === 'hwpx' ? originalApps[doc.format].name : '원본 앱'} 출력 미리보기
+                  {doc.format === 'hwp' || doc.format === 'hwpx' ? originalApps[doc.format].name : t('원본 앱', "Original app")} {t("출력 미리보기", "Output preview")}
                 </h3>
                 <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                  {doc.dirty ? '현재 편집본을' : '원본 문서를'} 기준으로 확인합니다.<br />
-                  PDF를 열어도 작업 중인 문서는 바뀌지 않습니다.
+                  {doc.dirty ? t('현재 편집본을 기준으로 확인합니다.', 'Previewing your edits.') : t('원본 문서를 기준으로 확인합니다.', 'Previewing the original.')}<br />
+                  {t("PDF를 열어도 작업 중인 문서는 바뀌지 않습니다.", "Opening a PDF does not change your working document.")}
                 </p>
               </div>
             ) : (
@@ -290,7 +291,7 @@ export function PrintModal({
                 {previewHtml && (
                   <iframe
                     ref={previewIframeRef}
-                    title="인쇄 미리보기"
+                    title={t("인쇄 미리보기", "Print preview")}
                     srcDoc={previewHtml}
                     onLoad={(event) => {
                       const frame = event.currentTarget;
@@ -312,7 +313,7 @@ export function PrintModal({
               {hasOriginalOffice && (
                 <div className="space-y-2">
                   <label className="block font-semibold text-[var(--text-secondary)]" htmlFor="office-print-source">
-                    인쇄 기준
+                    {t("인쇄 기준", "Print source")}
                   </label>
                   <select
                     id="office-print-source"
@@ -326,56 +327,56 @@ export function PrintModal({
                     }}
                     className="w-full h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
                   >
-                    <option value="original">원본 양식</option>
-                    {supportsOriginalApp(doc) && <option value="application">원본 앱 출력</option>}
+                    <option value="original">{t("원본 양식", "Original layout")}</option>
+                    {supportsOriginalApp(doc) && <option value="application">{t("원본 앱 출력", "Original app output")}</option>}
                     {doc.dirty && (supportsOriginalApp(doc) || doc.format === 'pdf') && (
-                      <option value="layout">편집한 원본 양식</option>
+                      <option value="layout">{t("편집한 원본 양식", "Edited layout")}</option>
                     )}
-                    <option value="editor">{doc.format === 'pdf' ? '용지에 맞춰 인쇄' : '편집 내용'}</option>
+                    <option value="editor">{doc.format === 'pdf' ? t('용지에 맞춰 인쇄', "Fit to page") : t('편집 내용', "Edited content")}</option>
                   </select>
                   {appMode ? (
                     <>
-                      {stale && !output && <p className="font-medium" role="status">편집 후 이전 출력을 제외했습니다. 현재 문서의 출력을 다시 준비하세요.</p>}
+                      {stale && !output && <p className="font-medium" role="status">{t("편집 후 이전 출력을 제외했습니다. 현재 문서의 출력을 다시 준비하세요.", "The preview is out of date. Generate a new one for the current document.")}</p>}
                       <OriginalAppOutput doc={doc} output={output} onOutput={changeOutput} disabled={exporting} />
                       {output && onPin && !previewFailed && (
                         <button type="button" data-testid="pin-output" className="toolbar-btn w-full justify-center gap-1"
                           disabled={disabled} onClick={() => { onPin(output); onClose(); }}>
-                          <Columns2 size={14} />{output.origin === 'reference' ? '참고 PDF 나란히 보기' :
-                            pinned === output ? '고정한 출력 보기' : '이 문서에 전체 출력 고정'}
+                          <Columns2 size={14} />{output.origin === 'reference' ? t('참고 PDF 나란히 보기', "Compare with reference PDF") :
+                            pinned === output ? t('고정한 출력 보기', "View pinned output") : t('이 문서에 전체 출력 고정', "Pin full output to document")}
                         </button>
                       )}
                       {output?.source && beforeOutput?.source && output !== beforeOutput && doc.dirty && (
                         <button type="button" data-testid="compare-outputs" className="toolbar-btn w-full justify-center gap-1"
                           disabled={disabled} onClick={() => { setCompareOutputs(true); setComparing(true); }}>
-                          <Columns2 size={14} />출력 전후 비교
+                          <Columns2 size={14} />{t("출력 전후 비교", "Compare outputs")}
                         </button>
                       )}
                       {output && !previewFailed && <p className="text-[var(--text-secondary)]">
-                        {settings.pageRange ? '선택한 쪽으로 새 PDF를 만듭니다.' : '전체 PDF는 받은 파일 그대로 저장합니다.'}
+                        {settings.pageRange ? t('선택한 쪽으로 새 PDF를 만듭니다.', "Create a PDF of the selected pages.") : t('전체 PDF는 받은 파일 그대로 저장합니다.', "Save the full PDF unchanged.")}
                       </p>}
                     </>
                   ) : originalFallback ? (
                     <>
-                      <p role="status" className="text-[var(--text-secondary)]">원본 양식을 준비하지 못해 편집 내용으로 표시합니다.</p>
+                      <p role="status" className="text-[var(--text-secondary)]">{t("원본 양식을 준비하지 못해 편집 내용으로 표시합니다.", "Showing edited content because the original layout is unavailable.")}</p>
                       <label className="flex items-center gap-2">
                         <input type="checkbox" checked={confirmedFallback} onChange={(e) => setConfirmedFallback(e.target.checked)} />
-                        편집 내용을 인쇄합니다
+                        {t("편집 내용을 인쇄합니다", "Printing edited content")}
                       </label>
                     </>
                   ) : showOriginalOffice && (
                     <>
                       <p className="text-[var(--text-secondary)]">
-                        {supportsOriginalApp(doc) && 'OpenDocs에서 그린 양식입니다. '}
-                        {settings.officeSource === 'layout' ? '수정한 문서를 원래 용지와 여백으로 인쇄합니다.' : doc.dirty
-                          ? '마지막 저장본을 인쇄합니다. 저장하지 않은 편집은 포함되지 않습니다.'
+                        {supportsOriginalApp(doc) && t('OpenDocs에서 그린 양식입니다. ', "Layout rendered by OpenDocs. ")}
+                        {settings.officeSource === 'layout' ? t('수정한 문서를 원래 용지와 여백으로 인쇄합니다.', "Print your edits on the original paper size with the original margins.") : doc.dirty
+                          ? t('마지막 저장본을 인쇄합니다. 저장하지 않은 편집은 포함되지 않습니다.', "Print the last saved version without unsaved edits.")
                           : doc.format === 'pptx'
-                            ? '원본 슬라이드 크기로 한 장씩 인쇄합니다.'
+                            ? t('원본 슬라이드 크기로 한 장씩 인쇄합니다.', "Print one slide per page at its original size.")
                             : doc.payload.kind === 'spreadsheet'
-                              ? '파일에 저장된 인쇄 영역과 용지 설정을 사용합니다.'
-                              : '문서의 용지 크기·여백·쪽 나눔을 그대로 사용합니다.'}
+                              ? t('파일에 저장된 인쇄 영역과 용지 설정을 사용합니다.', "Use the print area and paper settings in the file.")
+                              : t('문서의 용지 크기·여백·쪽 나눔을 그대로 사용합니다.', "Keep the document’s paper size, margins and page breaks.")}
                       </p>
                       {doc.format === 'pptx' && (
-                        <p className="text-[var(--text-secondary)]">발표자 노트를 인쇄하려면 편집 내용을 선택하세요.</p>
+                        <p className="text-[var(--text-secondary)]">{t("발표자 노트를 인쇄하려면 편집 내용을 선택하세요.", "Select edited content to print speaker notes.")}</p>
                       )}
                     </>
                   )}
@@ -385,35 +386,35 @@ export function PrintModal({
                 <button type="button" data-testid="compare-layout" className="toolbar-btn w-full justify-center gap-1"
                   disabled={exporting || (Boolean(output) && (loading || previewFailed))}
                   onClick={() => { setCompareOutputs(false); setComparing(true); }}>
-                  <Columns2 size={14} />{output ? 'OpenDocs와 비교' : '편집 전후 비교'}
+                  <Columns2 size={14} />{output ? t('OpenDocs와 비교', "Compare with OpenDocs") : t('편집 전후 비교', "Compare edits")}
                 </button>
               )}
               {(!appMode || output) && (pageCount !== undefined || isMacApp || rangeInput) && (
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="print-page-range" className="font-semibold text-[var(--text-secondary)]">인쇄 범위</label>
-                    {pageCount !== undefined && <span className="text-[var(--text-secondary)]">총 {pageCount}쪽</span>}
+                    <label htmlFor="print-page-range" className="font-semibold text-[var(--text-secondary)]">{t("인쇄 범위", "Page range")}</label>
+                    {pageCount !== undefined && <span className="text-[var(--text-secondary)]">{t("총", "Total")} {pageCount}{t("쪽", " pages")}</span>}
                   </div>
                   <div className="flex gap-1.5">
                     <input id="print-page-range" type="text" maxLength={256} value={rangeInput}
                       aria-invalid={Boolean(rangeError)} aria-describedby="print-range-hint"
-                      placeholder="예: 2–5, 8" onChange={(e) => applyRange(e.target.value)}
+                      placeholder={t("예: 2–5, 8", "e.g. 2–5, 8")} onChange={(e) => applyRange(e.target.value)}
                       className="w-full min-w-0 h-8 px-2 rounded-md border border-[var(--border)] bg-[var(--surface)]" />
                     <button type="button" disabled={!frameReady || !preview?.pageIndices?.length} onClick={useCurrentPage}
-                      className="toolbar-btn shrink-0 h-8 px-2 whitespace-nowrap disabled:opacity-50">현재 페이지</button>
+                      className="toolbar-btn shrink-0 h-8 px-2 whitespace-nowrap disabled:opacity-50">{t("현재 페이지", "Current page")}</button>
                   </div>
                   <p id="print-range-hint" role={rangeError ? 'alert' : undefined} className="text-[var(--text-secondary)]">
-                    {rangeError || '비워 두면 전체 페이지를 인쇄합니다.'}
+                    {rangeError || t('비워 두면 전체 페이지를 인쇄합니다.', "Leave blank to print all pages.")}
                   </p>
                 </div>
               )}
               {!showOriginalOffice && <>
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  용지 크기
+                  {t("용지 크기", "Paper size")}
                 </label>
                 <select
-                  aria-label="용지 크기"
+                  aria-label={t("용지 크기", "Paper size")}
                   value={settings.paperSize}
                   onChange={(e) =>
                     setSettings((s) => ({
@@ -431,13 +432,13 @@ export function PrintModal({
 
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  용지 방향
+                  {t("용지 방향", "Orientation")}
                 </label>
                 <div className="grid grid-cols-2 gap-1.5">
                   {(
                     [
-                      ['portrait', '세로'],
-                      ['landscape', '가로'],
+                      ['portrait', t('세로', "Portrait")],
+                      ['landscape', t('가로', "Landscape")],
                     ] as const
                   ).map(([val, label]) => (
                     <button
@@ -458,10 +459,10 @@ export function PrintModal({
 
               <div>
                 <label className="block font-semibold text-[var(--text-secondary)] mb-1.5">
-                  여백
+                  {t("여백", "Margins")}
                 </label>
                 <select
-                  aria-label="여백"
+                  aria-label={t("여백", "Margins")}
                   value={settings.marginMm}
                   onChange={(e) =>
                     setSettings((s) => ({
@@ -471,15 +472,15 @@ export function PrintModal({
                   }
                   className="w-full h-8 px-2.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
                 >
-                  <option value={10}>좁게 (10mm)</option>
-                  <option value={18}>보통 (18mm)</option>
-                  <option value={25}>넓게 (25mm)</option>
+                  <option value={10}>{t("좁게 (10mm)", "Narrow (10 mm)")}</option>
+                  <option value={18}>{t("보통 (18mm)", "Normal (18 mm)")}</option>
+                  <option value={25}>{t("넓게 (25mm)", "Wide (25 mm)")}</option>
                 </select>
               </div>
 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="font-semibold text-[var(--text-secondary)]">배율</label>
+                  <label className="font-semibold text-[var(--text-secondary)]">{t("배율", "Scale")}</label>
                   <span className="font-mono tabular-nums">{settings.scalePercent}%</span>
                 </div>
                 <input
@@ -521,7 +522,7 @@ export function PrintModal({
                     }
                     className="rounded accent-[var(--accent)]"
                   />
-                  <span>머리글 / 바닥글 표시</span>
+                  <span>{t("머리글 / 바닥글 표시", "Show headers and footers")}</span>
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
@@ -532,19 +533,19 @@ export function PrintModal({
                     }
                     className="rounded accent-[var(--accent)]"
                   />
-                  <span>페이지 번호 표시</span>
+                  <span>{t("페이지 번호 표시", "Show page numbers")}</span>
                 </label>
               </div>
               </>}
 
               {!appMode && doc.payload.kind === 'spreadsheet' && (
                 <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
-                  <div className="font-semibold text-[var(--text-secondary)]">시트 인쇄 옵션</div>
+                  <div className="font-semibold text-[var(--text-secondary)]">{t("시트 인쇄 옵션", "Sheet options")}</div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {(
                       [
-                        ['active', '현재 시트'],
-                        ['all', showOriginalOffice ? '보이는 시트 전체' : '전체 시트'],
+                        ['active', t('현재 시트', "Current sheet")],
+                        ['all', showOriginalOffice ? t('보이는 시트 전체', "Visible sheets") : t('전체 시트', "All sheets")],
                       ] as const
                     ).map(([val, label]) => (
                       <button
@@ -569,7 +570,7 @@ export function PrintModal({
                         onChange={(e) => setSettings((s) => ({ ...s, showGridlines: e.target.checked }))}
                         className="rounded accent-[var(--accent)]"
                       />
-                      <span>셀 눈금선 인쇄</span>
+                      <span>{t("셀 눈금선 인쇄", "Print gridlines")}</span>
                     </label>
                   )}
                 </div>
@@ -577,7 +578,7 @@ export function PrintModal({
 
               {doc.payload.kind === 'presentation' && !showOriginalOffice && (
                 <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                  <div className="font-semibold text-[var(--text-secondary)]">슬라이드 옵션</div>
+                  <div className="font-semibold text-[var(--text-secondary)]">{t("슬라이드 옵션", "Slide options")}</div>
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -587,7 +588,7 @@ export function PrintModal({
                       }
                       className="rounded accent-[var(--accent)]"
                     />
-                    <span>발표자 노트 함께 인쇄</span>
+                    <span>{t("발표자 노트 함께 인쇄", "Include speaker notes")}</span>
                   </label>
                 </div>
               )}
@@ -598,7 +599,7 @@ export function PrintModal({
               {!isMacApp && canSavePdf && (
                 <button type="button" data-testid="print-save-pdf-btn" disabled={disabled} onClick={savePdf}
                   className="toolbar-btn w-full justify-center h-8 disabled:opacity-50">
-                  {exporting ? 'PDF 준비 중…' : 'PDF 저장'}
+                  {exporting ? t('PDF 준비 중…', "Preparing PDF…") : t('PDF 저장', "Save PDF")}
                 </button>
               )}
               <div className="flex items-center gap-2">
@@ -607,7 +608,7 @@ export function PrintModal({
                 onClick={onClose}
                 className="toolbar-btn px-3.5 justify-center h-9 shrink-0 whitespace-nowrap"
               >
-                닫기
+                {t("닫기", "Close")}
               </button>
               <button
                 type="button"
@@ -617,7 +618,7 @@ export function PrintModal({
                 className="flex-1 inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-md text-xs font-medium bg-[var(--accent)] text-white hover:opacity-92 disabled:opacity-50 whitespace-nowrap"
               >
                 <Printer className="w-3.5 h-3.5 shrink-0" />
-                <span>{exporting ? 'PDF 준비 중…' : isMacApp ? 'PDF 저장 후 열기' : canSavePdf ? '인쇄' : '인쇄 / PDF 저장'}</span>
+                <span>{exporting ? t('PDF 준비 중…', "Preparing PDF…") : isMacApp ? t('PDF 저장 후 열기', "Save and open PDF") : canSavePdf ? t('인쇄', "Print") : t('인쇄 / PDF 저장', "Print / Save PDF")}</span>
               </button>
               </div>
             </div>

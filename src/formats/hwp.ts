@@ -77,11 +77,11 @@ function readRecords(sectionBytes: Uint8Array): HwpRecord[] {
     const level = (header >>> 10) & 0x3ff;
     let size = (header >>> 20) & 0xfff;
     if (size === 0xfff) {
-      if (offset + 4 > sectionBytes.byteLength) break;
+      if (offset + 4 > sectionBytes.byteLength) throw Error('HWP 본문 레코드 길이가 잘렸습니다.');
       size = view.getUint32(offset, true);
       offset += 4;
     }
-    if (offset + size > sectionBytes.byteLength) break;
+    if (offset + size > sectionBytes.byteLength) throw Error('HWP 본문 레코드가 잘렸습니다.');
     records.push({
       tagId,
       level,
@@ -90,6 +90,7 @@ function readRecords(sectionBytes: Uint8Array): HwpRecord[] {
     offset += size;
   }
 
+  if (offset !== sectionBytes.byteLength || !records.length) throw Error('HWP 본문 레코드가 없거나 잘렸습니다.');
   return records;
 }
 
@@ -218,6 +219,7 @@ export function parseLegacyHwp(bytes: Uint8Array): RichDocumentModel {
     throw new Error('지원하지 않는 HWP 파일 헤더입니다.');
   }
 
+  if (headerBytes.length < 40) throw Error('HWP 파일 머리 정보가 잘렸습니다.');
   const headerView = new DataView(
     headerBytes.buffer,
     headerBytes.byteOffset,
@@ -248,8 +250,10 @@ export function parseLegacyHwp(bytes: Uint8Array): RichDocumentModel {
 
   const htmlBlocks: string[] = [];
 
+  if (!sectionEntries.length || sectionEntries.some(({ fullPath, entry }, i) =>
+    !fullPath.toLowerCase().endsWith('/section' + i) || !entry.content?.length))
+    throw Error('HWP 본문 구역을 읽을 수 없습니다. 원본 앱에서 HWPX로 다시 저장해 주세요.');
   for (const { entry } of sectionEntries) {
-    if (!entry.content) continue;
     const raw = new Uint8Array(entry.content as Uint8Array);
     let streamBytes = raw;
     if (isCompressed) {

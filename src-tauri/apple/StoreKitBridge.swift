@@ -20,17 +20,36 @@ private func emitJSON(
   json.withCString { callback(ctx, $0) }
 }
 
-private func hasVerifiedEntitlement(for productId: String) async -> Bool {
+private func hasVerifiedEntitlement(for productId: String) async -> Bool? {
+  guard #available(iOS 15.0, macOS 12.0, *) else { return nil }
+  var uncertain = false
+  for await result in Transaction.currentEntitlements {
+    switch result {
+    case .verified(let transaction) where transaction.productID == productId:
+      return transaction.revocationDate == nil
+    case .unverified(let transaction, _) where transaction.productID == productId:
+      uncertain = true
+    default: break
+    }
+  }
+  // Never overwrite a last confirmed purchase with a verification failure.
+  return uncertain ? nil : false
+}
+
+// Process only this app's lifetime purchase. Notify the webview to re-read
+// currentEntitlements, including after refunds and delayed Ask to Buy approvals.
+@_cdecl("opendocs_storekit_observe")
+public func opendocs_storekit_observe(_ callback: @escaping @convention(c) () -> Void) {
   if #available(iOS 15.0, macOS 12.0, *) {
-    for await result in Transaction.currentEntitlements {
-      if case .verified(let transaction) = result,
-         transaction.productID == productId,
-         transaction.revocationDate == nil {
-        return true
+    Task {
+      for await result in Transaction.updates {
+        guard case .verified(let transaction) = result,
+              transaction.productID == "app.opendocs.editor.pro.lifetime" else { continue }
+        callback()
+        await transaction.finish()
       }
     }
   }
-  return false
 }
 
 @_cdecl("opendocs_storekit_product")
@@ -90,7 +109,10 @@ public func opendocs_storekit_check(
   guard let callback, let productIdPtr else { return }
   let productId = String(cString: productIdPtr)
   Task {
-    let unlocked = await hasVerifiedEntitlement(for: productId)
+    guard let unlocked = await hasVerifiedEntitlement(for: productId) else {
+      emitJSON(["error": "verification"], ctx: ctx, callback: callback)
+      return
+    }
     emitJSON(["unlocked": unlocked], ctx: ctx, callback: callback)
   }
 }
@@ -124,6 +146,10 @@ public func opendocs_storekit_purchase(
         case .success(let verification):
           switch verification {
           case .verified(let transaction):
+            guard transaction.productID == productId, transaction.revocationDate == nil else {
+              emitJSON(["unlocked": false], ctx: ctx, callback: callback)
+              return
+            }
             await transaction.finish()
             emitJSON(
               [
@@ -149,6 +175,7 @@ public func opendocs_storekit_purchase(
           emitJSON(
             [
               "unlocked": false,
+              "pending": true,
               "message": "결제 승인을 기다리고 있습니다.",
             ],
             ctx: ctx,
@@ -192,7 +219,10 @@ public func opendocs_storekit_restore(
     if #available(iOS 15.0, macOS 12.0, *) {
       do {
         try await AppStore.sync()
-        let unlocked = await hasVerifiedEntitlement(for: productId)
+        guard let unlocked = await hasVerifiedEntitlement(for: productId) else {
+          emitJSON(["error": "verification"], ctx: ctx, callback: callback)
+          return
+        }
         emitJSON(
           [
             "unlocked": unlocked,

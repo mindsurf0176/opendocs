@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { t } from '../i18n';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { markdown } from '@codemirror/lang-markdown';
 import { json } from '@codemirror/lang-json';
@@ -22,8 +23,12 @@ import {
 } from 'lucide-react';
 import type { DocumentFormat, TextDocumentModel } from '../types/document';
 import { FindBar } from '../components/FindBar';
+import { listenJump } from '../platform/documentJump';
+import { loadDocViewState, saveDocViewState } from '../platform/docViewState';
 
 interface TextEditorProps {
+  docId?: string;
+  resumeEnabled?: boolean;
   format: DocumentFormat;
   model: TextDocumentModel;
   dark: boolean;
@@ -62,6 +67,8 @@ function getLangExtension(language: string) {
 }
 
 export function TextEditor({
+  docId,
+  resumeEnabled = true,
   format,
   model,
   dark,
@@ -71,12 +78,41 @@ export function TextEditor({
 }: TextEditorProps) {
   const isMarkdown = format === 'markdown' || model.language === 'markdown';
   const isJson = format === 'json' || model.language === 'json';
-  const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>(
-    isMarkdown ? 'split' : 'edit',
-  );
-  const [wordWrap, setWordWrap] = useState(true);
+  const saved = useMemo(() => (docId && resumeEnabled ? loadDocViewState(docId) : undefined), [docId, resumeEnabled]);
+  const [viewMode, setViewMode] = useState<'edit' | 'split' | 'preview'>(() => {
+    if (saved?.viewMode === 'edit' || saved?.viewMode === 'split' || saved?.viewMode === 'preview') {
+      if (isMarkdown || saved.viewMode === 'edit') return saved.viewMode;
+    }
+    return isMarkdown ? 'split' : 'edit';
+  });
+  const [wordWrap, setWordWrap] = useState(() => (typeof saved?.wordWrap === 'boolean' ? saved.wordWrap : true));
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+  const viewRef = useRef<EditorView | null>(null);
+  const restoredRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!docId || !resumeEnabled) return;
+    saveDocViewState(docId, { viewMode, wordWrap });
+  }, [docId, resumeEnabled, viewMode, wordWrap]);
+
+  useEffect(() => listenJump(({ query }) => {
+    if (!query?.trim()) return;
+    setSearchQuery(query.trim());
+    setActiveMatchIdx(0);
+    onFindOpenChange(true);
+    if (viewMode === 'preview') setViewMode(isMarkdown ? 'split' : 'edit');
+    const view = viewRef.current;
+    if (!view) return;
+    const idx = model.content.toLowerCase().indexOf(query.trim().toLowerCase());
+    if (idx < 0) return;
+    const from = idx;
+    const to = idx + query.trim().length;
+    view.dispatch({
+      selection: { anchor: from, head: to },
+      effects: EditorView.scrollIntoView(from, { y: 'center' }),
+    });
+  }), [model.content, isMarkdown, viewMode, onFindOpenChange]);
 
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -121,7 +157,7 @@ export function TextEditor({
     if (!isJson) return null;
     try {
       JSON.parse(model.content);
-      return { ok: true as const, message: '유효한 JSON' };
+      return { ok: true as const, message: '' };
     } catch (err) {
       return { ok: false as const, message: (err as Error).message };
     }
@@ -183,7 +219,7 @@ export function TextEditor({
                 className={`toolbar-seg ${viewMode === 'edit' ? 'active' : ''}`}
               >
                 <Code2 className="w-3.5 h-3.5" />
-                <span>편집</span>
+                <span>{t('편집', 'Edit')}</span>
               </button>
               <button
                 type="button"
@@ -191,7 +227,7 @@ export function TextEditor({
                 className={`toolbar-seg hidden sm:inline-flex ${viewMode === 'split' ? 'active' : ''}`}
               >
                 <Columns2 className="w-3.5 h-3.5" />
-                <span>분할</span>
+                <span>{t('분할', 'Split')}</span>
               </button>
               <button
                 type="button"
@@ -199,7 +235,7 @@ export function TextEditor({
                 className={`toolbar-seg ${viewMode === 'preview' ? 'active' : ''}`}
               >
                 <Eye className="w-3.5 h-3.5" />
-                <span>미리보기</span>
+                <span>{t('미리보기', 'Preview')}</span>
               </button>
             </div>
           )}
@@ -208,10 +244,10 @@ export function TextEditor({
             type="button"
             onClick={() => setWordWrap((v) => !v)}
             className={`toolbar-btn ${wordWrap ? 'active' : ''}`}
-            title="자동 줄바꿈"
+            title={t('자동 줄바꿈', 'Word wrap')}
           >
             <WrapText className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">줄바꿈</span>
+            <span className="hidden sm:inline">{t('줄바꿈', 'Wrap')}</span>
           </button>
 
           {isJson && (
@@ -220,10 +256,10 @@ export function TextEditor({
               onClick={handleFormatJson}
               disabled={!jsonValidation?.ok}
               className="toolbar-btn disabled:opacity-40"
-              title="JSON 들여쓰기 정리"
+              title={t('JSON 들여쓰기 정리', 'Format JSON')}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>정리</span>
+              <span>{t('정리', 'Format')}</span>
             </button>
           )}
         </div>
@@ -234,30 +270,30 @@ export function TextEditor({
               className={`inline-flex items-center gap-1 font-medium ${
                 jsonValidation.ok ? 'text-emerald-600' : 'text-rose-600'
               }`}
-              title={jsonValidation.message}
+              title={jsonValidation.ok ? t('유효한 JSON', 'Valid JSON') : jsonValidation.message}
             >
               {jsonValidation.ok ? (
                 <CheckCircle2 className="w-3.5 h-3.5" />
               ) : (
                 <AlertCircle className="w-3.5 h-3.5" />
               )}
-              <span className="max-w-[200px] truncate">{jsonValidation.message}</span>
+              <span className="max-w-[200px] truncate">{jsonValidation.ok ? t('유효한 JSON', 'Valid JSON') : jsonValidation.message}</span>
             </span>
           )}
           <button
             type="button"
             onClick={() => onFindOpenChange(!findOpen)}
             className={`toolbar-icon-btn ${findOpen ? 'active' : ''}`}
-            title="찾기/바꾸기 (Cmd/Ctrl+F)"
-            aria-label="찾기"
+            title={t('찾기/바꾸기 (Cmd/Ctrl+F)', 'Find and replace (Cmd/Ctrl+F)')}
+            aria-label={t('찾기', 'Find')}
           >
             <Search className="w-4 h-4" />
           </button>
           <span className="uppercase font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--surface-muted)]">
             {model.language}
           </span>
-          <span>{lineCount.toLocaleString()}줄</span>
-          <span className="hidden sm:inline">{charCount.toLocaleString()}자</span>
+          <span>{lineCount.toLocaleString()}{t('줄', ' lines')}</span>
+          <span className="hidden sm:inline">{charCount.toLocaleString()}{t('자', ' characters')}</span>
         </div>
       </div>
 
@@ -276,6 +312,37 @@ export function TextEditor({
               height="100%"
               theme={dark ? 'dark' : 'light'}
               extensions={extensions}
+              onCreateEditor={(view) => {
+                viewRef.current = view;
+                if (docId && resumeEnabled && restoredRef.current !== docId) {
+                  restoredRef.current = docId;
+                  const state = loadDocViewState(docId);
+                  const len = view.state.doc.length;
+                  if (state?.textSelection) {
+                    const anchor = Math.max(0, Math.min(len, state.textSelection.anchor));
+                    const head = Math.max(0, Math.min(len, state.textSelection.head));
+                    view.dispatch({ selection: { anchor, head } });
+                  }
+                  if (state?.scrollTop !== undefined) {
+                    requestAnimationFrame(() => {
+                      view.scrollDOM.scrollTop = state.scrollTop!;
+                      if (state.scrollLeft !== undefined) view.scrollDOM.scrollLeft = state.scrollLeft;
+                    });
+                  }
+                  view.scrollDOM.addEventListener('scroll', () => {
+                    saveDocViewState(docId, {
+                      scrollTop: Math.round(view.scrollDOM.scrollTop),
+                      scrollLeft: Math.round(view.scrollDOM.scrollLeft),
+                    });
+                  }, { passive: true });
+                }
+              }}
+              onUpdate={(vu) => {
+                if (docId && resumeEnabled && vu.selectionSet) {
+                  const sel = vu.state.selection.main;
+                  saveDocViewState(docId, { textSelection: { anchor: sel.anchor, head: sel.head } });
+                }
+              }}
               onChange={(val) => onChange({ ...model, content: val })}
               basicSetup={{
                 lineNumbers: true,

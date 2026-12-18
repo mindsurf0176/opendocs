@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useDocumentFonts } from '../hooks/useDocumentFonts';
 import { officeOptions } from '../platform/documentFonts';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
@@ -67,7 +68,7 @@ export async function patchXlsxLiveLayout(model: WorkbookModel): Promise<Uint8Ar
     const relation = sheetElement.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id')
       ?? sheetElement.getAttribute('r:id');
     const target = targets.get(relation);
-    if (!target) throw new Error('종속 수식 시트의 원본 XML을 찾을 수 없습니다.');
+    if (!target) throw new Error(t('종속 수식 시트의 원본 XML을 찾을 수 없습니다.', 'Cannot find the original XML for a dependent formula sheet.'));
     const path = new URL(target, 'https://opendocs.local/xl/workbook.xml').pathname.slice(1);
     const xml = parse(await zip.file(path)!.async('string'));
     const values = new Map(cells.map((cell) => [cell.ref, cell.value]));
@@ -118,6 +119,30 @@ export function XlsxWysiwygOverlay({ model, onChange, onSelectSheet, onSwitchToE
     clipLeft: number; clipTop: number; clipWidth: number; clipHeight: number }>();
   const sheet = model.sheets[model.activeSheetIndex];
   const raw = sheet?.cells[cellKey(selected.row, selected.col)]?.raw ?? '';
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !ready || !sheet) return;
+    const restore = (event: Event) => {
+      const { row, col } = (event as CustomEvent<XlsxCellPosition>).detail;
+      if (editing || loading.current || !Number.isInteger(row) || !Number.isInteger(col) ||
+          row < 0 || col < 0 || row >= 1048576 || col >= 16384) return;
+      const cell = xlsxCellPosition({ row: row + 1, col: col + 1 }, sheet);
+      if (cell) {
+        setSelected(cell);
+        requestAnimationFrame(() => {
+          measureRef.current();
+          const box = root.querySelector<HTMLElement>('[data-testid="xlsx-live-selection"]');
+          if (box) {
+            box.classList.add('review-highlight');
+            window.setTimeout(() => box.classList.remove('review-highlight'), 2200);
+          }
+        });
+      }
+    };
+    root.addEventListener('opendocs:restore-cell', restore);
+    return () => root.removeEventListener('opendocs:restore-cell', restore);
+  }, [ready, sheet, editing]);
 
   const measureRef = useRef(() => {});
   measureRef.current = () => {
@@ -277,17 +302,17 @@ export function XlsxWysiwygOverlay({ model, onChange, onSelectSheet, onSwitchToE
   return <div className="flex flex-1 min-h-0 min-w-0 flex-col" data-testid="xlsx-layout-view">
     <div className="flex items-center gap-2 px-3 py-1.5 border-b border-[var(--border)] shrink-0">
       <span className="font-mono text-xs" aria-live="polite">{xlsxCellRef(selected)}</span>
-      <input aria-label="셀 값 또는 수식" placeholder="값 또는 수식 입력 (예: =SUM(B2:B5))"
+      <input aria-label={t('셀 값 또는 수식', 'Cell value or formula')} placeholder={t('값 또는 수식 입력 (예: =SUM(B2:B5))', 'Enter a value or formula (e.g. =SUM(B2:B5))')}
         className="flex-1 min-w-0 h-7 px-2 font-mono text-sm border border-[var(--border)] bg-[var(--surface)] rounded"
         value={draft} disabled={!ready || Boolean(error)} onFocus={() => { editStart.current = raw; }}
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={(event) => { composingRef.current = false; change(event.currentTarget.value, true); }}
         onChange={(event) => change(event.target.value)} onKeyDown={(event) => keyDown(event, true)} />
     </div>
-    {error && <div role="alert" className="p-2 text-sm">원본 양식을 갱신하지 못했습니다: {error}
-      <button type="button" className="toolbar-btn" onClick={onSwitchToEdit}>셀 편집으로 전환</button>
+    {error && <div role="alert" className="p-2 text-sm">{t('원본 양식을 갱신하지 못했습니다:', 'Could not refresh the original layout:')} {error}
+      <button type="button" className="toolbar-btn" onClick={onSwitchToEdit}>{t('셀 편집으로 전환', 'Switch to cell editing')}</button>
     </div>}
-    <div ref={rootRef} tabIndex={0} role="region" aria-label="원본 양식 셀 편집"
+    <div ref={rootRef} tabIndex={0} role="region" aria-label={t('원본 양식 셀 편집', 'Edit cell in original layout')}
       className="relative flex-1 min-h-0 min-w-0 overflow-hidden outline-none" aria-busy={!ready}
       onKeyDown={(event) => { if (event.target === event.currentTarget) keyDown(event); }}
       onDoubleClickCapture={(event) => {
@@ -317,12 +342,12 @@ export function XlsxWysiwygOverlay({ model, onChange, onSelectSheet, onSwitchToE
         setEditing(false); setSelected(position); rootRef.current?.focus();
       }}>
       <div ref={hostRef} className="absolute inset-0" data-testid="xlsx-layout-sheet" />
-      {!ready && !error && <div role="status" className="absolute inset-0 flex items-center justify-center pointer-events-none">원본 양식을 불러오는 중…</div>}
+      {!ready && !error && <div role="status" className="absolute inset-0 flex items-center justify-center pointer-events-none">{t('원본 양식을 불러오는 중…', 'Loading original layout…')}</div>}
       {ready && frame && !error && <div className="absolute overflow-hidden pointer-events-none"
         style={{ left: frame.clipLeft, top: frame.clipTop, width: frame.clipWidth, height: frame.clipHeight }}>
         <div data-testid="xlsx-live-selection" className="absolute border-2 border-[var(--accent)] box-border"
           style={{ left: frame.left, top: frame.top, width: frame.width, height: frame.height }}>
-          {editing && <input ref={inputRef} aria-label={`${sheet?.name}!${xlsxCellRef(selected)} 편집`}
+          {editing && <input ref={inputRef} aria-label={t(`${sheet?.name}!${xlsxCellRef(selected)} 편집`, `Edit ${sheet?.name}!${xlsxCellRef(selected)}`)}
             data-testid="xlsx-live-cell-input" value={draft}
             className="absolute inset-0 w-full h-full min-w-0 px-1 bg-[var(--surface)] text-[var(--text-primary)] outline-none pointer-events-auto"
             style={{ fontWeight: sheet?.cells[cellKey(selected.row, selected.col)]?.style?.bold ? 'bold' : undefined }}

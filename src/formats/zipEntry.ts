@@ -34,3 +34,15 @@ export function boundedEntry(entry: JSZip.JSZipObject, max: number, signal?: Abo
       .resume();
   });
 }
+
+// DOMParser returns a parsererror document instead of throwing for broken XML.
+export async function requiredXml(zip: JSZip, path: string, root: string): Promise<Document> {
+  const entry = zip.file(path);
+  if (!entry) throw Error('문서에 필요한 파일이 없습니다. 원본을 다시 받아 주세요. (' + path + ')');
+  const bytes = await boundedEntry(entry, 64 * 1024 * 1024);
+  const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.documentElement?.localName !== root || doc.getElementsByTagNameNS('*', 'parsererror').length)
+    throw Error('문서 구조가 손상되었거나 지원하지 않는 형식입니다. 원본 앱에서 다시 저장해 주세요. (' + path + ')');
+  return doc;
+}

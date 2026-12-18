@@ -27,6 +27,9 @@ import {
   patchXlsxInPlace,
 } from '../formats/inPlaceXml';
 import { createBlankPdfBytes, mergePdfBytes, splitPdfBytes } from '../formats/pdf';
+import { type PiiCategory } from '../formats/pdfPii';
+import { redactPdfBytes, scanPdfPiiBytes } from '../formats/pdfRedaction';
+import { findPdfHits } from '../editors/pdf/pdfSearch';
 import { prepareOriginal } from '../formats/richInPlaceDiff';
 import { serializeDocx } from '../formats/docx';
 import { serializeHwpx } from '../formats/hwpx';
@@ -165,14 +168,41 @@ export const MCP_TOOLS = [
   },
   {
     name: 'opendocs_pdf_merge',
-    description: 'Merge multiple PDF files into a single PDF file.',
+    description: 'Merge multiple PDF files (or mixed documents when allowMixed is true) into a single PDF file.',
     inputSchema: {
       type: 'object',
       properties: {
         inputPaths: { type: 'array', items: { type: 'string' } },
         outputPath: { type: 'string' },
+        allowMixed: { type: 'boolean', description: 'When true, converts non-PDF inputs sequentially before merging.' },
       },
       required: ['inputPaths', 'outputPath'],
+    },
+  },
+  {
+    name: 'opendocs_pdf_compress',
+    description: 'Compress a PDF file using lossless, balanced, or compact presets.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        inputPath: { type: 'string' },
+        outputPath: { type: 'string' },
+        preset: { type: 'string', enum: ['lossless', 'balanced', 'compact'] },
+      },
+      required: ['inputPath', 'outputPath'],
+    },
+  },
+  {
+    name: 'opendocs_batch_convert',
+    description: 'Sequentially convert multiple documents to PDF in a target directory.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        inputPaths: { type: 'array', items: { type: 'string' } },
+        outputDir: { type: 'string' },
+        format: { type: 'string', enum: ['pdf'] },
+      },
+      required: ['inputPaths', 'outputDir'],
     },
   },
   {
@@ -186,6 +216,21 @@ export const MCP_TOOLS = [
         outputPath: { type: 'string' },
       },
       required: ['inputPath', 'pages', 'outputPath'],
+    },
+  },
+  {
+    name: 'opendocs_pdf_redact',
+    description: 'Detect PII (Korean RRN, phone, email, card, business number, custom terms) and permanently redact matching pages in a PDF.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        inputPath: { type: 'string' },
+        outputPath: { type: 'string' },
+        categories: { type: 'array', items: { type: 'string' } },
+        customTerms: { type: 'array', items: { type: 'string' } },
+        dryRun: { type: 'boolean' },
+      },
+      required: ['inputPath'],
     },
   },
   {
@@ -322,13 +367,12 @@ export async function executeMcpTool(
     const hits = searchDocument(doc, query);
 
     if (doc.format === 'pdf' && query.trim()) {
-      const q = query.trim().toLowerCase();
       const pages = await extractPdfPagesText(rawBytes);
       for (const p of pages) {
-        const idx = p.text.toLowerCase().indexOf(q);
-        if (idx !== -1) {
-          const start = Math.max(0, idx - 40);
-          const end = Math.min(p.text.length, idx + q.length + 80);
+        const pageHits = findPdfHits(p.text, query);
+        for (const h of pageHits) {
+          const start = Math.max(0, h.start - 40);
+          const end = Math.min(p.text.length, h.end + 80);
           hits.push({
             location: `page:${p.page}`,
             snippet: p.text.slice(start, end),
@@ -627,9 +671,24 @@ export async function executeMcpTool(
   if (name === 'opendocs_pdf_merge') {
     const inputPaths = (args.inputPaths as string[]) ?? [];
     const outputPath = path.resolve(String(args.outputPath));
-    const byteList = await Promise.all(
-      inputPaths.map(async (p) => new Uint8Array(await readFile(path.resolve(p)))),
-    );
+    const allowMixed = args.allowMixed === true;
+    for (const p of inputPaths) {
+      await requireSeparateFile(path.resolve(p), outputPath);
+    }
+    const unicodeFontBytes = allowMixed ? await loadSystemUnicodeFontBytes() : undefined;
+    const byteList: Uint8Array[] = [];
+    for (const p of inputPaths) {
+      const resolved = path.resolve(p);
+      const raw = new Uint8Array(await readFile(resolved));
+      if (allowMixed && !/\.pdf$/i.test(resolved)) {
+        await ensureNodeDom();
+        const doc = await openDocumentFromBytes(path.basename(resolved), raw, { nativePath: resolved });
+        const conv = await convertDocumentToTarget(doc, 'pdf', { unicodeFontBytes });
+        byteList.push(conv.bytes);
+      } else {
+        byteList.push(raw);
+      }
+    }
     const merged = await mergePdfBytes(byteList);
     await writeFile(outputPath, merged);
     const pages = await extractPdfPagesText(merged).catch(() => []);
@@ -641,9 +700,61 @@ export async function executeMcpTool(
     };
   }
 
+  if (name === 'opendocs_pdf_compress') {
+    const { compressPdfBytes } = await import('../formats/pdfCompress');
+    const inputPath = path.resolve(String(args.inputPath));
+    const outputPath = path.resolve(String(args.outputPath));
+    await requireSeparateFile(inputPath, outputPath);
+    const raw = new Uint8Array(await readFile(inputPath));
+    const preset = args.preset === 'lossless' || args.preset === 'compact' ? args.preset : 'balanced';
+    const result = await compressPdfBytes(raw, preset);
+    await writeFile(outputPath, result.bytes);
+    return {
+      inputPath,
+      outputPath,
+      preset,
+      originalBytes: result.originalBytes,
+      finalBytes: result.finalBytes,
+      savedBytes: result.savedBytes,
+      keptOriginal: result.keptOriginal,
+    };
+  }
+
+  if (name === 'opendocs_batch_convert') {
+    await ensureNodeDom();
+    const inputPaths = (args.inputPaths as string[]) ?? [];
+    const outputDir = path.resolve(String(args.outputDir));
+    await mkdir(outputDir, { recursive: true });
+    const unicodeFontBytes = await loadSystemUnicodeFontBytes();
+    const outputs: Array<{ inputPath: string; outputPath?: string; ok: boolean; error?: string }> = [];
+    for (const p of inputPaths) {
+      const resolved = path.resolve(p);
+      const outFile = path.join(outputDir, replaceExtension(path.basename(resolved), 'pdf'));
+      try {
+        await requireSeparateFile(resolved, outFile);
+        const raw = new Uint8Array(await readFile(resolved));
+        const pdfBytes = /\.pdf$/i.test(resolved)
+          ? raw
+          : (await convertDocumentToTarget(await openDocumentFromBytes(path.basename(resolved), raw, { nativePath: resolved }), 'pdf', { unicodeFontBytes })).bytes;
+        await writeFile(outFile, pdfBytes);
+        outputs.push({ inputPath: resolved, outputPath: outFile, ok: true });
+      } catch (err) {
+        outputs.push({ inputPath: resolved, ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return {
+      outputDir,
+      total: inputPaths.length,
+      successCount: outputs.filter((o) => o.ok).length,
+      failCount: outputs.filter((o) => !o.ok).length,
+      results: outputs,
+    };
+  }
+
   if (name === 'opendocs_pdf_split') {
     const inputPath = path.resolve(String(args.inputPath));
     const outputPath = path.resolve(String(args.outputPath));
+    await requireSeparateFile(inputPath, outputPath);
     const pageNumbers = parsePageSpec(args.pages);
     const bytes = new Uint8Array(await readFile(inputPath));
     const split = await splitPdfBytes(bytes, pageNumbers);
@@ -653,6 +764,40 @@ export async function executeMcpTool(
       outputPath,
       extractedPages: pageNumbers,
       bytes: split.byteLength,
+    };
+  }
+
+  if (name === 'opendocs_pdf_redact') {
+    const inputPath = path.resolve(String(args.inputPath));
+    const rawBytes = new Uint8Array(await readFile(inputPath));
+    const categories = Array.isArray(args.categories) ? args.categories as PiiCategory[] : undefined;
+    const customTerms = Array.isArray(args.customTerms) ? args.customTerms.map(String) : undefined;
+    const boxes = await scanPdfPiiBytes(rawBytes, { categories, customTerms });
+    if (args.dryRun === true) {
+      return {
+        dryRun: true,
+        inputPath,
+        matchCount: boxes.length,
+        matches: boxes.map(b => ({ page: b.pageIndex + 1, category: b.category, text: b.matchedText })),
+      };
+    }
+    if (!args.outputPath) throw Error('실제 가리기를 적용하려면 outputPath를 지정하세요.');
+    const outputPath = path.resolve(String(args.outputPath));
+    await requireSeparateFile(inputPath, outputPath);
+    const unicodeFontBytes = await loadSystemUnicodeFontBytes();
+    const result = await redactPdfBytes(rawBytes, boxes, {
+      keepSearchableText: true,
+      unicodeFontBytes,
+    });
+    await writeFile(outputPath, result.bytes);
+    return {
+      inputPath,
+      outputPath,
+      removedMatches: result.removedMatches,
+      redactedPages: result.redactedPages,
+      verified: result.verified,
+      remainingLeaks: result.remainingLeaks,
+      bytes: result.bytes.byteLength,
     };
   }
 
@@ -690,7 +835,7 @@ export async function handleMcpRequest(req: JsonRpcRequest): Promise<JsonRpcResp
       result: {
         protocolVersion: '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'opendocs', version: '0.2.0' },
+        serverInfo: { name: 'opendocs', version: '0.5.0' },
       },
     };
   }

@@ -2,6 +2,7 @@ import type { fontResolver } from '@silurus/ooxml/docx';
 import type { HwpDocument } from '@rhwp/core';
 
 import { activateFont, fontKey, getLocalFonts, localFamily } from './localFonts';
+import { getPreviewFontOverrides } from './fontComparison';
 
 // The only font sources are fixed app assets and explicitly imported files.
 const bundled = {
@@ -27,6 +28,10 @@ type Family = keyof typeof bundled;
 const families = Object.keys(bundled) as Family[];
 const substitutions = families.flatMap(use => bundled[use].names.map(name => ({ for: name, use })));
 const lookup = new Map(substitutions.map(entry => [entry.for.toLowerCase(), entry.use]));
+export function bundledFontFor(name: string) {
+  return lookup.get(fontKey(name));
+}
+
 type Asset = { data: ArrayBuffer; weight: string; style: string };
 const buffers = new Map<Family, Promise<Asset[]>>();
 const assets = import.meta.env.SSR ? {} : import.meta.glob<string>('../assets/fonts/*.{woff,ttf}', {
@@ -66,14 +71,20 @@ export function comparableFont(font: string) {
 // A resolver runs on demand and accepts bytes even when the WebView uses tauri://.
 export function officeOptions(resolve: typeof fontResolver) {
   const local = getLocalFonts();
+  const overrides = getPreviewFontOverrides();
   const custom = new Map(local.flatMap(font => font.names.map(name => [name, font.family] as const)));
-  const aliases = [...custom].map(([name, use]) => ({ for: name, use }));
-  const replacements = [...aliases, ...substitutions.filter(entry => !localFamily(entry.for))];
+  const overridePairs = overrides.map(({ source, target }) => ({ for: source, use: target }));
+  const overrideSources = new Set(overrides.map(o => fontKey(o.source)));
+  const aliases = [...custom].filter(([name]) => !overrideSources.has(fontKey(name))).map(([name, use]) => ({ for: name, use }));
+  const replacements = [...overridePairs, ...aliases, ...substitutions.filter(entry => !localFamily(entry.for) && !overrideSources.has(fontKey(entry.for)))];
   return {
     workerTimeoutMs: 15_000,
     cjkFallback: 'kr' as const,
     fonts: [resolve(async ({ authoredFamilies, fallbackFamilies }, { signal }) => {
       const requested = new Set([...authoredFamilies, ...fallbackFamilies].map(fontKey));
+      for (const { source, target } of overrides) {
+        if (requested.has(fontKey(source))) requested.add(fontKey(target));
+      }
       const result = [];
       for (const font of local) {
         if (!requested.has(fontKey(font.family)) && !font.names.some(name => requested.has(fontKey(name)))) continue;
@@ -186,6 +197,9 @@ export async function prepareHangulFonts(doc: HwpDocument) {
     const context = document.createElement('canvas').getContext('2d');
     if (!context) return empty;
     const { missing, replace } = resolveHangulFonts(JSON.parse(doc.getDocumentFontSelectionPlan()), fontProbe(context));
+    for (const { source, target } of getPreviewFontOverrides()) {
+      replace.set(source, target);
+    }
     const used: string[] = [];
     for (const family of new Set(replace.values())) {
       try {

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { executeMcpTool, startMcpStdioServer } from '../agent/mcpServer';
 
 function printHelp(): void {
-  console.log(`OpenDocs Agent CLI (v0.2.0)
+  console.log(`OpenDocs Agent CLI (v0.5.0)
 모든 종류의 문서(DOCX/HWPX/HWP/XLSX/ODS/CSV/PPTX/PDF/MD/JSON/코드)를 AI 에이전트 친화적으로 검사·편집·변환합니다.
 
 Usage:
@@ -14,8 +14,11 @@ Usage:
   opendocs convert <input> <output>
   opendocs diff <fileA> <fileB>
   opendocs validate <file>
-  opendocs pdf-merge <out.pdf> <in1.pdf> <in2.pdf> [...]
+  opendocs pdf-merge <out.pdf> <in1> <in2> [...] [--mixed]
   opendocs pdf-split <in.pdf> --pages "1-2,4" --out <out.pdf>
+  opendocs pdf-compress <in.pdf> --out <out.pdf> [--preset lossless|balanced|compact]
+  opendocs batch-convert --out-dir <dir> [--format pdf] <file1> <file2> [...]
+  opendocs pdf-redact <in.pdf> [--out <out.pdf>] [--categories rrn,phone,email,card,bizno,account] [--match <text>] [--dry-run]
   opendocs rollback <file> [--backup <snapshot.bak>]
   opendocs mcp
 `);
@@ -156,12 +159,46 @@ async function main(): Promise<void> {
     }
 
     if (cmd === 'pdf-merge') {
-      const outputPath = args[1];
-      const inputPaths = args.slice(2);
+      const mixed = hasFlag(args, '--mixed');
+      const positional = args.slice(1).filter((a) => a !== '--mixed');
+      const outputPath = positional[0];
+      const inputPaths = positional.slice(1);
       if (!outputPath || inputPaths.length < 2) {
-        throw new Error('사용법: opendocs pdf-merge <out.pdf> <in1.pdf> <in2.pdf> [...]');
+        throw new Error('사용법: opendocs pdf-merge <out.pdf> <in1> <in2> [...] [--mixed]');
       }
-      const res = await executeMcpTool('opendocs_pdf_merge', { outputPath, inputPaths });
+      const res = await executeMcpTool('opendocs_pdf_merge', { outputPath, inputPaths, allowMixed: mixed });
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+
+    if (cmd === 'pdf-compress') {
+      const inputPath = args[1];
+      const outputPath = getFlag(args, '--out');
+      const preset = getFlag(args, '--preset') ?? 'balanced';
+      if (!inputPath || !outputPath) {
+        throw new Error('사용법: opendocs pdf-compress <in.pdf> --out <out.pdf> [--preset lossless|balanced|compact]');
+      }
+      const res = await executeMcpTool('opendocs_pdf_compress', { inputPath, outputPath, preset });
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+
+    if (cmd === 'batch-convert') {
+      const outDir = getFlag(args, '--out-dir');
+      const format = getFlag(args, '--format') ?? 'pdf';
+      const inputPaths: string[] = [];
+      for (let i = 1; i < args.length; i++) {
+        if (args[i] === '--out-dir' || args[i] === '--format') {
+          i++;
+          continue;
+        }
+        if (args[i].startsWith('--')) continue;
+        inputPaths.push(args[i]);
+      }
+      if (!outDir || !inputPaths.length) {
+        throw new Error('사용법: opendocs batch-convert --out-dir <dir> [--format pdf] <file1> <file2> [...]');
+      }
+      const res = await executeMcpTool('opendocs_batch_convert', { inputPaths, outputDir: outDir, format });
       console.log(JSON.stringify(res, null, 2));
       return;
     }
@@ -174,6 +211,26 @@ async function main(): Promise<void> {
         throw new Error('사용법: opendocs pdf-split <in.pdf> --pages "1-2,4" --out <out.pdf>');
       }
       const res = await executeMcpTool('opendocs_pdf_split', { inputPath, pages, outputPath });
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+
+    if (cmd === 'pdf-redact') {
+      const inputPath = args[1];
+      const outputPath = getFlag(args, '--out');
+      const categoriesRaw = getFlag(args, '--categories');
+      const matchRaw = getFlag(args, '--match');
+      const dryRun = hasFlag(args, '--dry-run');
+      if (!inputPath || (!outputPath && !dryRun)) {
+        throw new Error('사용법: opendocs pdf-redact <in.pdf> --out <out.pdf> [--categories rrn,phone,email] [--match <text>] [--dry-run]');
+      }
+      const res = await executeMcpTool('opendocs_pdf_redact', {
+        inputPath,
+        outputPath,
+        categories: categoriesRaw ? categoriesRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+        customTerms: matchRaw ? matchRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+        dryRun,
+      });
       console.log(JSON.stringify(res, null, 2));
       return;
     }

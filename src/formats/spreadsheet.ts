@@ -1,3 +1,4 @@
+import { requiredXml } from './zipEntry';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import type {
@@ -10,6 +11,7 @@ import type {
 } from '../types/document';
 import {
   createWorkbookBaseline,
+  resolveWorksheetList,
   inspectXlsxPreservedFeatures,
   patchXlsxCellsInPlace,
   planXlsxModelInPlacePatch,
@@ -1204,6 +1206,24 @@ function hexToArgb(hex?: string): string | undefined {
 }
 
 export async function parseXlsx(bytes: Uint8Array): Promise<WorkbookModel> {
+  const zip = await JSZip.loadAsync(bytes);
+  const book = await requiredXml(zip, 'xl/workbook.xml', 'workbook');
+  const worksheets = await resolveWorksheetList(zip, book);
+  if (!worksheets?.length) throw Error('XLSX 워크시트 연결을 확인할 수 없습니다. 원본 앱에서 다시 저장해 주세요.');
+  const declared = Array.from(book.getElementsByTagNameNS('*', 'sheet'));
+  if (declared.length !== worksheets.length) {
+    // Chartsheets and dialogsheets are intentionally omitted by resolveWorksheetList.
+    const rels = await requiredXml(zip, 'xl/_rels/workbook.xml.rels', 'Relationships');
+    const auxiliary = new Set(Array.from(rels.getElementsByTagNameNS('*', 'Relationship'))
+      .filter(rel => /\/(chartsheet|dialogsheet)$/.test(rel.getAttribute('Type') ?? ''))
+      .map(rel => rel.getAttribute('Id')));
+    const resolved = new Set(worksheets.map(sheet => sheet.localSheetId));
+    for (const [index, sheet] of declared.entries()) {
+      if (resolved.has(index)) continue;
+      const id = Array.from(sheet.attributes).find(attr => attr.localName === 'id')?.value;
+      if (!id || !auxiliary.has(id)) throw Error('XLSX 워크시트 파일이 누락되었습니다. (' + sheet.getAttribute('name') + ')');
+    }
+  }
   const wb = new ExcelJS.Workbook();
   const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
   await wb.xlsx.load(ab);
@@ -1293,15 +1313,18 @@ export async function parseXlsx(bytes: Uint8Array): Promise<WorkbookModel> {
     });
   });
 
-  if (sheets.length === 0) {
-    sheets.push({
-      id: 'sheet-1',
-      name: 'Sheet1',
-      cells: {},
-      rowCount: 30,
-      colCount: 12,
-      merges: [],
-    });
+  if (sheets.length !== worksheets.length)
+    throw Error('XLSX 워크시트를 모두 읽지 못했습니다. 원본 파일을 확인해 주세요.');
+
+  // Only reparse apparently empty sheets. ExcelJS can accept a wrong root as a blank worksheet.
+  const byName = new Map(worksheets.map(sheet => [sheet.name, sheet.targetPath]));
+  for (const sheet of sheets) {
+    const path = byName.get(sheet.name);
+    if (!path) throw Error('XLSX 워크시트 이름과 연결 정보가 일치하지 않습니다.');
+    if (Object.keys(sheet.cells).length) continue;
+    const xml = await requiredXml(zip, path, 'worksheet');
+    if (!xml.getElementsByTagNameNS('*', 'sheetData').length)
+      throw Error('XLSX 워크시트 본문이 없습니다. (' + path + ')');
   }
 
   const originalCopy = new Uint8Array(bytes);
@@ -1336,13 +1359,7 @@ export async function parseLegacySpreadsheet(bytes: Uint8Array): Promise<Workboo
   }
 
   const zip = await JSZip.loadAsync(bytes);
-  const contentFile = zip.file('content.xml');
-  if (!contentFile) {
-    throw new Error('유효한 ODS 스프레드시트가 아닙니다 (content.xml 없음).');
-  }
-
-  const xml = await contentFile.async('string');
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const doc = await requiredXml(zip, 'content.xml', 'document-content');
   const tables: Element[] = [];
   const all = doc.getElementsByTagName('*');
   for (let i = 0; i < all.length; i++) {
@@ -1425,9 +1442,7 @@ export async function parseLegacySpreadsheet(bytes: Uint8Array): Promise<Workboo
     };
   });
 
-  if (sheets.length === 0) {
-    sheets.push({ id: 'sheet-1', name: 'Sheet1', cells: {}, rowCount: 30, colCount: 12, merges: [] });
-  }
+  if (!sheets.length) throw Error('ODS 문서에 열 수 있는 시트가 없습니다. 원본 파일을 확인해 주세요.');
   const originalCopy = new Uint8Array(bytes);
   const preservedFeatures = await inspectXlsxPreservedFeatures(originalCopy);
 

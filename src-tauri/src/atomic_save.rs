@@ -26,8 +26,60 @@ fn same_file(a: &Metadata, b: &Metadata) -> bool {
     a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
-pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    stage(path, |file| file.write_all(bytes))
+#[cfg(test)]
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_verified(path, bytes, None)
+}
+
+pub fn replace_verified(path: &Path, bytes: &[u8], expected: Option<&str>) -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let written_digest = if bytes.len() <= 64 * 1024 * 1024 {
+        Some(format!("{:x}", Sha256::digest(bytes)))
+    } else {
+        None
+    };
+    stage(path, |file| {
+        // Check after stage() snapshots metadata so a concurrent change during
+        // hashing, writing or syncing also trips its final identity check.
+        if let Some(expected) = expected {
+            let mut src = File::open(path)?;
+            let mut hash = Sha256::new();
+            let mut buffer = [0u8; 32768];
+            loop {
+                let count = src.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                hash.update(&buffer[..count]);
+            }
+            if format!("{:x}", hash.finalize()) != expected {
+                return Err(io::Error::other("ORIGINAL_CHANGED"));
+            }
+        }
+        file.write_all(bytes)
+    })?;
+    if let Some(expected_written) = written_digest {
+        let mut saved = File::open(path)?;
+        let mut hash = Sha256::new();
+        let mut buffer = [0u8; 32768];
+        loop {
+            let count = saved.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+        }
+        if format!("{:x}", hash.finalize()) != expected_written {
+            return Err(io::Error::other("저장된 파일을 다시 읽어 무결성을 확인하지 못했습니다."));
+        }
+    } else {
+        let meta = fs::metadata(path)?;
+        if meta.len() != bytes.len() as u64 {
+            return Err(io::Error::other("저장된 파일 크기가 일치하지 않습니다."));
+        }
+    }
+    Ok(())
 }
 
 // Stage on the destination volume. Never fall back to truncating the original,
@@ -95,11 +147,34 @@ mod tests {
     }
 
     #[test]
+    fn protects_a_same_length_external_edit() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        fs::write(&path, b"other").unwrap();
+        let stale = format!("{:x}", Sha256::digest(b"prior"));
+        assert!(replace_verified(&path, b"mine", Some(&stale)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"other");
+        let current = format!("{:x}", Sha256::digest(b"other"));
+        replace_verified(&path, b"merged", Some(&current)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"merged");
+    }
+
+    #[test]
     fn replaces_and_creates() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         replace(&path, b"one").unwrap();
         replace(&path, b"two").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"two");
+    }
+
+    #[test]
+    fn readback_verifies_written_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("verified.hwpx");
+        let payload = b"opendocs-verified-payload-1234";
+        replace_verified(&path, payload, None).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), payload);
     }
 }

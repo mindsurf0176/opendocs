@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useDocumentFonts } from '../hooks/useDocumentFonts';
 import { useEffect, useRef, useState } from 'react';
 import JSZip from 'jszip';
@@ -6,6 +7,7 @@ import type { PresentationModel } from '../types/document';
 import { parsePptx, patchPresentationModel } from '../formats/pptx';
 import { drawingText, recordSlideText, shapeIdOf, slidePathsInOrder } from '../formats/pptxAnchors';
 import { loadOfficeLayout } from '../platform/officeLayout';
+import { listenJump } from '../platform/documentJump';
 import { useElementSize } from '../hooks/useElementSize';
 
 const DRAWING = 'http://schemas.openxmlformats.org/drawingml/2006/main';
@@ -94,7 +96,7 @@ export async function mapPptxEditTargets(bytes: Uint8Array, model: PresentationM
     const doc = new DOMParser().parseFromString(await zip.file(slidePath)!.async('string'), 'application/xml');
     const inherited = await ancestors(zip, slidePath);
     const slide = baseline[slideIndex];
-    if (slide?.sourcePath !== slidePath) throw new Error('슬라이드 주소가 변경되었습니다.');
+    if (slide?.sourcePath !== slidePath) throw new Error(t('슬라이드 주소가 변경되었습니다.', 'Slide address changed.'));
     const findShape = (owner: Element, table: boolean) => {
       const shapeId = shapeIdOf(owner);
       const matches = slide.elements.filter((el) => el.shapeId === shapeId &&
@@ -173,23 +175,23 @@ export async function patchPptxTargetText(bytes: Uint8Array, edits: { target: Pp
   let next = await parsePptx(bytes);
   for (const { target, text } of edits) next = updatePptxTargetModel(next, target, text);
   const patched = await patchPresentationModel(next);
-  if (!patched) throw new Error('원본 텍스트 영역을 편집할 수 없습니다.');
+  if (!patched) throw new Error(t('원본 텍스트 영역을 편집할 수 없습니다.', 'Cannot edit the original text area.'));
   return patched;
 }
 
 export function updatePptxTargetModel(model: PresentationModel, target: PptxEditTarget, text: string): PresentationModel {
   const slide = model.slides.find((s) => s.sourcePath === target.slidePath);
   const element = slide?.elements.find((el) => el.id === target.elementId && el.shapeId === target.shapeId);
-  if (!slide || !element) throw new Error('원본 도형 주소가 일치하지 않습니다.');
+  if (!slide || !element) throw new Error(t('원본 도형 주소가 일치하지 않습니다.', 'Original shape address mismatch.'));
   const { row, col } = target;
   const updated = { ...element };
   const draft = { ...model, inPlaceLayoutPatched: false };
   if (row === undefined || col === undefined) {
-    if (element.type !== 'text' && element.type !== 'shape') throw new Error('도형을 찾을 수 없습니다.');
+    if (element.type !== 'text' && element.type !== 'shape') throw new Error(t('도형을 찾을 수 없습니다.', 'Shape not found.'));
     if (element.text === text) return model;
     updated.text = recordSlideText(draft, slide, element, { text });
   } else {
-    if (element.tableRows?.[row]?.[col] === undefined) throw new Error('표 셀을 찾을 수 없습니다.');
+    if (element.tableRows?.[row]?.[col] === undefined) throw new Error(t('표 셀을 찾을 수 없습니다.', 'Table cell not found.'));
     if (element.tableRows[row][col] === text) return model;
     const next = recordSlideText(draft, slide, element, { text, row, col });
     updated.tableRows = element.tableRows.map((cells, r) => r === row
@@ -229,6 +231,18 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSli
     const clamped = Math.min(model.activeSlideIndex, Math.max(0, model.slides.length - 1));
     setIndex((prev) => (prev === clamped ? prev : clamped));
   }, [model.activeSlideIndex, model.slides.length]);
+
+  useEffect(() => listenJump(({ slide: targetSlide, query }) => {
+    if (targetSlide && targetSlide >= 1 && targetSlide <= model.slides.length) {
+      changeSlide(targetSlide - 1);
+    }
+    if (query?.trim()) {
+      const q = query.trim().toLowerCase();
+      const sIdx = targetSlide ? targetSlide - 1 : index;
+      const hit = targets[sIdx]?.find((item) => item.text.toLowerCase().includes(q));
+      if (hit) setSelected(hit.key);
+    }
+  }), [model.slides.length, index, targets]);
   const ratio = pageSize.widthPt / pageSize.heightPt;
   const width = Math.max(0, Math.floor(Math.min(size.width, size.height * ratio, 1440)));
   const target = targets[index]?.find((item) => item.key === selected);
@@ -242,7 +256,7 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSli
     void mapPptxEditTargets(model.originalBytes!, current.current).then((mapped) => {
       if (!cancelled) { setTargets(mapped); setTargetError(''); }
     }).catch(() => {
-      if (!cancelled) { setTargets([]); setTargetError('원본 편집 영역을 읽지 못했습니다.'); }
+      if (!cancelled) { setTargets([]); setTargetError(t('원본 편집 영역을 읽지 못했습니다.', 'Cannot read the original editing area.')); }
     });
     return () => { cancelled = true; };
   }, [model.originalBytes]);
@@ -276,7 +290,7 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSli
           context.drawImage(rendered, 0, 0);
           hasPaintedRef.current = true;
           setReady(true); setError('');
-        } catch { if (!cancelled) setError('원본 슬라이드를 표시하지 못했습니다.'); }
+        } catch { if (!cancelled) setError(t('원본 슬라이드를 표시하지 못했습니다.', 'Cannot display the original slide.')); }
         finally { opened?.destroy(); opened = undefined; if (!cancelled) setPainting(false); }
       })();
     }, 100);
@@ -292,27 +306,27 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSli
 
   return <div className="flex flex-col flex-1 min-h-0 bg-[var(--canvas)]" data-testid="pptx-layout-view">
     <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border)] text-xs text-[var(--text-secondary)]">
-      <span role="status">{error || targetError || (ready ? '텍스트를 눌러 선택하고 한 번 더 누르면 원본 위에서 편집합니다.' : '원본 슬라이드를 불러오는 중…')}</span>
-      <div role="group" aria-label="원본 슬라이드 이동" className="flex items-center gap-1">
-        <button type="button" className="toolbar-icon-btn" aria-label="이전 슬라이드" disabled={index === 0}
+      <span role="status">{error || targetError || (ready ? t('텍스트를 눌러 선택하고 한 번 더 누르면 원본 위에서 편집합니다.', 'Tap text to select it, then tap again to edit in place.') : t('원본 슬라이드를 불러오는 중…', 'Loading original slide…'))}</span>
+      <div role="group" aria-label={t('원본 슬라이드 이동', 'Original slide navigation')} className="flex items-center gap-1">
+        <button type="button" className="toolbar-icon-btn" aria-label={t('이전 슬라이드', 'Previous slide')} disabled={index === 0}
           onClick={() => changeSlide(Math.max(0, index - 1))}><ChevronLeft className="w-4 h-4" /></button>
         <span className="tabular-nums">{index + 1} / {model.slides.length}</span>
-        <button type="button" className="toolbar-icon-btn" aria-label="다음 슬라이드" disabled={index + 1 >= model.slides.length}
+        <button type="button" className="toolbar-icon-btn" aria-label={t('다음 슬라이드', 'Next slide')} disabled={index + 1 >= model.slides.length}
           onClick={() => changeSlide(Math.min(model.slides.length - 1, index + 1))}><ChevronRight className="w-4 h-4" /></button>
-        {(error || targetError) && <button type="button" className="toolbar-seg" onClick={onSwitchToEdit}>슬라이드 편집으로 이동</button>}
+        {(error || targetError) && <button type="button" className="toolbar-seg" onClick={onSwitchToEdit}>{t('슬라이드 편집으로 이동', 'Edit slides')}</button>}
       </div>
     </div>
     {unavailable && <div role="alert" className="px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200">
-      이 변경은 원본 양식에 표시할 수 없어 마지막 저장본을 보여 드립니다. 구조 편집에서 내용을 확인해 주세요.
+      {t('이 변경은 원본 양식에 표시할 수 없어 마지막 저장본을 보여 드립니다. 구조 편집에서 내용을 확인해 주세요.', 'Showing the last saved version because this change cannot be displayed in the original layout. Check it in structure editing mode.')}
     </div>}
     <div className="flex-1 min-h-0 p-4 sm:p-8">
       <div ref={stage} className="h-full w-full grid place-items-center" aria-busy={painting}>
         <div className="relative bg-white shadow-md" style={{ width, height: width / ratio }}
           onClick={(event) => { if (event.target === event.currentTarget || event.target === canvas.current) { setSelected(null); setEditing(false); } }}>
-          <canvas ref={canvas} role="img" aria-busy={painting} aria-label={`원본 슬라이드 ${index + 1}`} data-testid="pptx-layout-canvas"
+          <canvas ref={canvas} role="img" aria-busy={painting} aria-label={t(`원본 슬라이드 ${index + 1}`, `Original slide ${index + 1}`)} data-testid="pptx-layout-canvas"
             style={{ width: '100%', height: '100%', visibility: (ready || hasPaintedRef.current) ? 'visible' : 'hidden' }} />
           {!unavailable && (ready || hasPaintedRef.current) && targets[index]?.map((item) => <button key={item.key} type="button" data-testid="pptx-layout-target"
-            aria-label={`${item.row === undefined ? '텍스트' : `표 ${item.row + 1}행 ${item.col! + 1}열`}: ${item.text || '빈 영역'}`}
+            aria-label={`${item.row === undefined ? t('텍스트', 'Text') : t(`표 ${item.row + 1}행 ${item.col! + 1}열`, `Table row ${item.row + 1}, column ${item.col! + 1}`)}: ${item.text || t('빈 영역', 'Empty area')}`}
             aria-pressed={selected === item.key} className="absolute bg-transparent focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
             style={{ left: `${item.x}%`, top: `${item.y}%`, width: `${item.w}%`, height: `${item.h}%`,
               transform: `rotate(${item.rotation}deg)`, outline: selected === item.key ? '2px solid var(--accent, #2563eb)' : undefined,
@@ -323,7 +337,7 @@ export function PptxWysiwygOverlay({ model, dirty = false, onChange, onSelectSli
             }}
             onDoubleClick={() => { setSelected(item.key); setEditing(true); }}
             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === 'F2') { event.preventDefault(); setSelected(item.key); setEditing(true); } }} />)}
-          {(ready || hasPaintedRef.current) && editing && target && <textarea key={target.key} autoFocus aria-label="원본 텍스트 편집" data-testid="pptx-layout-text-editor"
+          {(ready || hasPaintedRef.current) && editing && target && <textarea key={target.key} autoFocus aria-label={t('원본 텍스트 편집', 'Edit original text')} data-testid="pptx-layout-text-editor"
             value={text} wrap="soft" spellCheck={false}
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={(event) => { composingRef.current = false; edit(target, event.currentTarget.value); }}

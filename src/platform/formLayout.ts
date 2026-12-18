@@ -69,6 +69,8 @@ function snapshot(canvas: HTMLCanvasElement | NodeCanvasLike, width: number, hei
   const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
   const { data } = ctx.getImageData(0, 0, stride, rows);
   const pixels = new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4);
+  canvas.width = 0;
+  canvas.height = 0;
   return { width, height, items, stride, pixels };
 }
 
@@ -301,6 +303,35 @@ export async function verifyFormLayout(
       const emptyLine = format === 'docx' && (oldKeys.size !== newKeys.size ||
         Array.from(oldKeys).some(key => !newKeys.has(key)));
       const vertical = emptyLine ? 1.05 : tolerance;
+      // An empty DOCX cell has no text run. When filling several rows the
+      // default empty-line height can disappear once per row. Infer only a
+      // small shrink from a stable neighbour in that same table and row.
+      // This is a retry hint, never a waiver of the full-page verification.
+      if (emptyLine && minimumLines) {
+        const row = (key: string) => key.split('/').slice(0, -2).join('/');
+        const heights = new Map<string, number>();
+        const originalCells = new Map(oldItems.filter(r => r.key && r.cell).map(r => [r.key!, r.cell!]));
+        for (const item of newItems) {
+          if (!item.cell || !item.key || !/^\d+\/\d+\/\d+\/\d+$/.test(item.key)) continue;
+          const old = originalCells.get(item.key);
+          if (!old || Math.abs(old.width - item.cell.width) > tolerance ||
+              Math.abs(old.x - item.cell.x) > tolerance) continue;
+          const delta = old.height - item.cell.height;
+          if (delta <= tolerance || delta > 2) continue;
+          const key = row(item.key);
+          const prior = heights.get(key);
+          heights.set(key, prior === undefined || Math.abs(delta - prior) <= tolerance ? delta : 0);
+        }
+        for (const item of b.items) {
+          if (!item.key || !item.cell || !item.text || !item.height || oldKeys.has(item.key)) continue;
+          const p = edits.get(item.key);
+          const delta = heights.get(row(item.key));
+          if (p?.cell && p.part === 'word/document.xml' && delta && item.text === p.text &&
+              item.height + delta <= 144 && Math.abs(item.height - item.cell.height) < tolerance) {
+            minimumLines.set(p.id, Math.round((item.height + delta) * 20));
+          }
+        }
+      }
       // Dropping a space can remove the tallest fallback font from a line.
       // Suggest a minimum in twips only for a single, unambiguous body line.
       // The caller must render and validate the new bytes again from scratch.

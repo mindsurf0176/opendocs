@@ -25,6 +25,8 @@ pub struct BillingActionResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancelled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
 
@@ -171,6 +173,7 @@ pub async fn mobile_billing_purchase(product_id: String) -> Result<BillingAction
         let v = apple::purchase(&product_id).await?;
         Ok(BillingActionResponse {
             unlocked: v.get("unlocked").and_then(|b| b.as_bool()).unwrap_or(false),
+            pending: v.get("pending").and_then(|b| b.as_bool()),
             cancelled: v.get("cancelled").and_then(|b| b.as_bool()),
             message: v
                 .get("message")
@@ -184,6 +187,7 @@ pub async fn mobile_billing_purchase(product_id: String) -> Result<BillingAction
         Ok(BillingActionResponse {
             unlocked: false,
             cancelled: None,
+            pending: None,
             message: Some(
                 "현재 플랫폼의 네이티브 스토어 결제 플러그인이 아직 연결되지 않았습니다."
                     .to_string(),
@@ -203,6 +207,7 @@ pub async fn mobile_billing_restore(product_id: String) -> Result<BillingActionR
                 .and_then(|b| b.as_bool())
                 .ok_or("구매 내역 확인 실패")?,
             cancelled: None,
+            pending: None,
             message: v
                 .get("message")
                 .and_then(|s| s.as_str())
@@ -215,10 +220,30 @@ pub async fn mobile_billing_restore(product_id: String) -> Result<BillingActionR
         Ok(BillingActionResponse {
             unlocked: false,
             cancelled: None,
+            pending: None,
             message: Some(
                 "현재 플랫폼의 네이티브 스토어 결제 플러그인이 아직 연결되지 않았습니다."
                     .to_string(),
             ),
         })
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub fn observe_storekit(handle: tauri::AppHandle) {
+    use std::sync::OnceLock;
+    use tauri::Emitter;
+    static HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+    unsafe extern "C" {
+        fn opendocs_storekit_observe(callback: extern "C" fn());
+    }
+    extern "C" fn changed() {
+        if let Some(app) = HANDLE.get() {
+            let _ = app.emit("opendocs://store-changed", ());
+        }
+    }
+    if HANDLE.set(handle).is_ok() {
+        // The callback has static lifetime and carries no borrowed context.
+        unsafe { opendocs_storekit_observe(changed) };
     }
 }

@@ -1,6 +1,30 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+.scan-dialog[data-keyboard] {
+  --scan-inset: max(8px, env(safe-area-inset-top, 0px));
+  position: fixed;
+  top: calc(var(--scan-top) + var(--scan-inset));
+  bottom: auto;
+  margin-block: 0;
+  height: calc(var(--scan-height) - var(--scan-inset) - 10px);
+  max-height: none;
+}
+.scan-dialog[data-keyboard] > div {
+  height: 100%;
+  max-height: 100%;
+  padding: 10px;
+  gap: 6px;
+  overscroll-behavior: contain;
+}
+.scan-dialog[data-keyboard] .scan-page > div {
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+.scan-dialog[data-keyboard] .scan-page > div:last-child {
+  min-height: 48px;
+}
+
 :root {
   --bg: #f6f6f7;
   --surface: #ffffff;
@@ -361,5 +385,117 @@ textarea:focus-visible {
   .editor-subbar input,
   .editor-subbar select {
     font-size: 16px;
+  }
+}
+
+/* Darken fixed-format paper only on screen. No filter enters the canvas,
+   print renderer, exported document, pixel comparisons or OCR input. */
+@media screen {
+  .dark main :is([data-paper-preview], .hangul-svg-host, [data-pdf-page-id] > .relative,
+    [data-testid="pdf-thumb-canvas"], [data-testid="xlsx-layout-sheet"],
+    [data-testid="pptx-layout-canvas"]) {
+    filter: invert(0.91) hue-rotate(180deg);
+  }
+  .dark main :is(.hangul-svg-host, [data-paper-preview]) :is(img, image) {
+    filter: hue-rotate(180deg) invert(1);
+  }
+  .review-highlight {
+    outline: 3px solid #e88911 !important;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 5px rgba(255, 183, 24, .28);
+  }
+}
+
+/* Keep the touch home when rotating a phone across the sm breakpoint. */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
+  .compact-home { display: block; }
+  .wide-home { display: none; }
+  .compact-home > div { padding-top: 0.75rem; }
+}
+
+.compact-home {
+  padding-inline: max(env(safe-area-inset-left), env(safe-area-inset-right));
+}
+
+@media (pointer: coarse), (max-width: 639px) {
+  .compact-home :is(button, select),
+  .recent-dialog :is(button, select, label) {
+    min-height: 48px;
+    min-width: 48px;
+  }
+
+  .recent-dialog {
+    max-height: min(85dvh, calc(100dvh - 2 * max(env(safe-area-inset-top), env(safe-area-inset-bottom))));
+    max-width: min(28rem, calc(100% - 2 * max(env(safe-area-inset-left), env(safe-area-inset-right))));
+  }
+
+  .recent-dialog button { height: auto; }
+}
+
+/* Keep the same action order across phone rotation and tablet split view. */
+@media (max-width: 639px), (pointer: coarse) and (max-width: 1023px) {
+  .quick-tools {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    padding-block-start: 4px;
+    padding-block-end: max(4px, env(safe-area-inset-bottom));
+  }
+  .quick-tools .mobile-action-btn {
+    min-width: 0;
+    min-height: 48px;
+    line-height: 1.2;
+    border-radius: 8px;
+    text-wrap: balance;
+    word-break: keep-all;
+  }
+  .quick-tools svg { width: 18px; height: 18px; }
+  .quick-tools button:is(:active, [aria-pressed="true"], [aria-expanded="true"]) {
+    background: var(--surface-muted);
+    color: var(--accent);
+  }
+  .compact-convert { display: flex; }
+  header :is(.wide-convert, .mobile-desktop-action, [data-testid="show-output"], [data-testid="submission-check"]) { display: none; }
+  body:has([data-original-input-tools]) .quick-tools { display: none; }
+}
+@media (pointer: coarse) and (min-width: 540px) and (max-width: 1023px) {
+  .quick-tools .mobile-action-btn { flex-direction: row; gap: 6px; font-size: 12px; }
+}
+@media (pointer: coarse) and (max-height: 500px) {
+  .quick-tools { padding-block-start: 0; }
+  .quick-tools .mobile-action-btn { min-height: 44px; }
+}
+
+@media (max-width: 767px) {
+  .pdf-page-strip { padding: 4px 8px; }
+  .pdf-page-strip > div {
+    flex-direction: row;
+    align-items: center;
+    width: auto;
+    min-width: 76px;
+    padding: 4px 8px;
+  }
+  .pdf-page-strip canvas { width: 36px; height: 52px; }
+  .pdf-page-strip nav button { padding: 4px 8px; }
+  .pdf-page-strip nav span { -webkit-line-clamp: 2; }
+}
+@media (max-width: 767px), (pointer: coarse) and (max-width: 1023px) {
+  .editor-subbar.rich-tools { padding-block: 0; min-height: 45px; }
+  .rich-tools button { min-height: 44px; min-width: 44px; }
+  [data-testid="rich-status-bar"] > div > span:last-child:not(:first-child),
+  body:has([data-original-input-tools]) [data-testid="rich-status-bar"] > span { display: none; }
+}
+@media (max-height: 500px) and (max-width: 1023px) {
+  [data-testid="rich-status-bar"] > span { display: none; }
+  .pdf-page-strip nav span { -webkit-line-clamp: 1; }
+  .pdf-page-strip canvas { width: 26px; height: 36px; }
+}
+
+@media (max-width: 767px), (pointer: coarse) and (max-width: 1023px) {
+  html[data-keyboard-open="true"]:not([data-toolbar-expanded="true"]) .quick-tools,
+  html[data-keyboard-open="true"]:not([data-toolbar-expanded="true"]) [data-testid="rich-status-bar"],
+  html[data-keyboard-open="true"]:not([data-toolbar-expanded="true"]) .pdf-page-strip,
+  html[data-keyboard-open="true"]:not([data-toolbar-expanded="true"]) .editor-subbar.rich-tools {
+    display: none;
   }
 }

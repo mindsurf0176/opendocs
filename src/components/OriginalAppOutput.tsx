@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { Download, FileOutput, FolderOpen } from 'lucide-react';
 import type { OpenDocument } from '../types/document';
@@ -32,7 +33,7 @@ interface Props {
 }
 
 function checkSize(size: number) {
-  if (size > bundleLimit) throw Error('64 MB 이하의 PDF 또는 출력 묶음을 선택하세요.');
+  if (size > bundleLimit) throw Error(t('64 MB 이하의 PDF 또는 출력 묶음을 선택하세요.', "Select a PDF or output package up to 64 MB."));
 }
 
 export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerification }: Props) {
@@ -97,7 +98,7 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
             ? err.message
             : typeof err === 'string'
               ? err
-              : '출력을 준비하지 못했습니다.',
+              : t('출력을 준비하지 못했습니다.', "Could not prepare the output."),
         );
       }
     } finally {
@@ -106,12 +107,12 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
   };
 
   const save = (bundle: boolean) =>
-    run('파일 준비 중…', async (getSource, signal) => {
+    run(t('파일 준비 중…', "Preparing file…"), async (getSource, signal) => {
       const source = await getSource();
       if (bundle && output?.origin !== 'direct') return;
       const bytes = bundle && output ? await createRenderBundle(source, output.pdf, output.engine) : source.bytes;
       signal.throwIfAborted();
-      const name = bundle ? stem + '-출력.zip' : stem + '-사본.' + source.format;
+      const name = bundle ? stem + t('-출력.zip', "-output.zip") : stem + t('-사본.', "-copy.") + source.format;
       await saveBytesToDisk(name, bytes, {
         forceSaveAs: true,
         protectedPath: doc.nativePath,
@@ -120,21 +121,21 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
       if (!signal.aborted)
         setMessage(
           bundle
-            ? '출력 묶음을 저장했습니다. 같은 문서 파일과 함께 옮기세요.'
-            : '문서 사본을 저장했습니다.',
+            ? t('출력 묶음을 저장했습니다. 같은 문서 파일과 함께 옮기세요.', "Output package saved. Keep it with the matching document.")
+            : t('문서 사본을 저장했습니다.', "Document copy saved."),
         );
     });
 
   const openFile = () => {
     if (!isTauriRuntime() || /Android/i.test(navigator.userAgent)) return picker.current?.click();
-    void run('출력 파일 여는 중…', async (getSource, signal) => {
+    void run(t('출력 파일 여는 중…', "Opening output…"), async (getSource, signal) => {
       const { open } = await import('@tauri-apps/plugin-dialog');
       const path = await open({
         multiple: false,
         directory: false,
         ...(isIosTauriRuntime()
           ? ({ pickerMode: 'document', fileAccessMode: 'copy' } as const)
-          : { filters: [{ name: 'PDF 또는 출력 묶음', extensions: ['pdf', 'zip'] }] }),
+          : { filters: [{ name: t('PDF 또는 출력 묶음', "PDF or output package"), extensions: ['pdf', 'zip'] }] }),
       });
       if (!path || signal.aborted) return;
       onOutput();
@@ -150,25 +151,25 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
     <div className="space-y-2 leading-relaxed" data-testid="original-app-output">
       {output?.origin === 'reference' ? (
         <p role="status" className="font-medium">
-          직접 선택한 참고 PDF입니다. 현재 문서와 일치하는지 확인할 수 없습니다.
+          {t("직접 선택한 참고 PDF입니다. 현재 문서와 일치하는지 확인할 수 없습니다.", "This is a reference PDF. Its match with this document cannot be verified.")}
         </p>
       ) : output?.origin === 'bundle' ? (
         <p role="status">
-          문서와 PDF의 해시가 일치합니다.
+          {t("문서와 PDF의 해시가 일치합니다.", "The document and PDF match the hashes in the package.")}
           <br />
-          묶음에 기록된 앱은 {provider}입니다.
+          {t("묶음에 기록된 앱은", "Source app:")} {provider}{t("입니다.", ".")}
         </p>
       ) : output?.origin === 'direct' ? (
         <p role="status">
-          {provider}에서 만든 {doc.dirty ? '편집본' : '원본'} 출력입니다.
+          {provider}{t("에서 만든", " produced this")} {doc.dirty ? t('편집본', "edited") : t('원본', "original")} {t("출력입니다.", "layout.")}
         </p>
       ) : (
         <p className="text-[var(--text-secondary)]">
           {available === undefined
-            ? '원본 앱 확인 중…'
+            ? t('원본 앱 확인 중…', "Checking original app…")
             : available || libre
-              ? '신뢰하는 문서에만 사용하세요. 원본 앱에서 임시 사본을 엽니다.'
-              : '원본 앱을 직접 실행할 수 없습니다. PDF나 출력 묶음(ZIP)을 열면 이 기기에서 OpenDocs와 비교할 수 있습니다.'}
+              ? t('신뢰하는 문서에만 사용하세요. 원본 앱에서 임시 사본을 엽니다.', "Use trusted documents only. The original app opens a temporary copy.")
+              : t('원본 앱을 직접 실행할 수 없습니다. PDF나 출력 묶음(ZIP)을 열면 이 기기에서 OpenDocs와 비교할 수 있습니다.', "The original app cannot open here. Open a PDF or output ZIP to compare it with OpenDocs.")}
         </p>
       )}
       {available && (
@@ -179,13 +180,13 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
           className="toolbar-btn active w-full justify-center gap-1 disabled:opacity-50"
           onClick={() => {
             onOutput();
-            void run('원본 앱에서 출력 중…', async (getSource, signal) =>
+            void run(t('원본 앱에서 출력 중…', "Generating output in the original app…"), async (getSource, signal) =>
               renderOriginalPdf(await getSource(), signal),
             );
           }}
         >
           <FileOutput size={14} />
-          {app}에서 출력
+          {app}{t("에서 출력", " output")}
         </button>
       )}
       {libre && (
@@ -193,10 +194,10 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
           className="toolbar-btn w-full justify-center gap-1 disabled:opacity-50"
           onClick={() => {
             onOutput();
-            void run('LibreOffice에서 출력 중…', async (getSource, signal) =>
+            void run(t('LibreOffice에서 출력 중…', "Generating output in LibreOffice…"), async (getSource, signal) =>
               renderOriginalPdf(await getSource(), signal, 'libreoffice'));
           }}>
-          <FileOutput size={14} /> LibreOffice에서 출력
+          <FileOutput size={14} /> {t("LibreOffice에서 출력", "Generate with LibreOffice")}
         </button>
       )}
       <input
@@ -204,13 +205,13 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
         ref={picker}
         type="file"
         accept="application/pdf,.pdf,.zip,application/zip"
-        aria-label="출력 파일 선택"
+        aria-label={t("출력 파일 선택", "Select output file")}
         onChange={(event) => {
           const file = event.target.files?.[0];
           event.target.value = '';
           if (!file) return;
           onOutput();
-          void run('출력 파일 여는 중…', async (getSource, signal) => {
+          void run(t('출력 파일 여는 중…', "Opening output…"), async (getSource, signal) => {
             checkSize(file.size);
             const bytes = new Uint8Array(await file.arrayBuffer());
             signal.throwIfAborted();
@@ -225,7 +226,7 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
         onClick={openFile}
       >
         <FolderOpen size={14} />
-        PDF 또는 출력 묶음 열기
+        {t("PDF 또는 출력 묶음 열기", "Open PDF or output package")}
       </button>
       {(!output || output.origin === 'direct') && (
         <button
@@ -235,7 +236,7 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
           onClick={() => void save(false)}
         >
           <Download size={14} />
-          {forVerification ? '검사용' : doc.dirty ? '편집본' : '원본'} 사본 저장
+          {forVerification ? t('검사용', "Verification") : doc.dirty ? t('편집본', "Edited") : t('원본', "Original")} {t("사본 저장", "copy")}
         </button>
       )}
       {output?.origin === 'direct' && (
@@ -246,7 +247,7 @@ export function OriginalAppOutput({ doc, output, onOutput, disabled, forVerifica
           onClick={() => void save(true)}
         >
           <Download size={14} />
-          전체 출력 묶음 저장
+          {t("전체 출력 묶음 저장", "Save full output package")}
         </button>
       )}
       {error && (

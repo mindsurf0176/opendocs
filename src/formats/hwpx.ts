@@ -1,3 +1,4 @@
+import { requiredXml } from './zipEntry';
 import JSZip from 'jszip';
 import { anchorParagraph, nativeDocument, type ParagraphAnchor } from './nativeRich';
 import type { RichDocumentModel } from '../types/document';
@@ -208,6 +209,8 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
       return na - nb;
     });
 
+  if (sectionPaths.some((path, i) => path.toLowerCase() !== 'contents/section' + i + '.xml'))
+    throw Error('HWPX 본문 구역 번호가 이어지지 않습니다. 원본을 다시 받아 주세요.');
   if (sectionPaths.length === 0) {
     throw new Error('유효한 HWPX 문서가 아닙니다 (Contents/section0.xml 없음).');
   }
@@ -377,10 +380,9 @@ export async function parseHwpx(bytes: Uint8Array): Promise<RichDocumentModel> {
   const blocks: string[] = [];
   for (sectionIndex = 0; sectionIndex < sectionPaths.length; sectionIndex++) {
     const path = sectionPaths[sectionIndex];
-    const sectionFile = zip.file(path);
-    if (!sectionFile) continue;
-    const xml = await sectionFile.async('string');
-    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const doc = await requiredXml(zip, path, 'sec');
+    if (!getDirectChildren(doc.documentElement, 'p').length)
+      throw Error('HWPX 본문 문단을 찾지 못했습니다. (' + path + ')');
     const secRoot = doc.documentElement;
     for (const pEl of getDirectChildren(secRoot, 'p')) {
       blocks.push(renderParagraph(pEl));
@@ -958,7 +960,7 @@ ${binManifestXml}
 </opf:package>`;
 
   const versionXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="0" buildNumber="0" os="1" xmlVersion="1.4" application="OpenDocs" appVersion="0.2.0"/>`;
+<hv:HCFVersion xmlns:hv="http://www.hancom.co.kr/hwpml/2011/version" tagetApplication="WORDPROCESSOR" major="5" minor="1" micro="0" buildNumber="0" os="1" xmlVersion="1.4" application="OpenDocs" appVersion="0.2.1"/>`;
 
   // Source-preserving patch when saving back to an existing .hwpx:
   // Preserves original header.xml (fonts/styles/borders), page layout (<hp:secPr>),

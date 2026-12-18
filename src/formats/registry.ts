@@ -1,4 +1,3 @@
-import JSZip from 'jszip';
 import type { DocumentFormat, FormatMetadata } from '../types/document';
 
 export const FORMAT_REGISTRY: Record<DocumentFormat, FormatMetadata> = {
@@ -222,6 +221,7 @@ export async function detectDocumentFormat(
     bytes[3] === 0x04
   ) {
     try {
+      const { default: JSZip } = await import('jszip');
       const zip = await JSZip.loadAsync(bytes);
       const names = Object.keys(zip.files);
       if (names.some((n) => n === 'word/document.xml' || n.startsWith('word/'))) {

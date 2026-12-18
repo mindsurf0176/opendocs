@@ -1,5 +1,7 @@
+import { t } from '../i18n';
 import { useDocumentFonts } from '../hooks/useDocumentFonts';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useEditor, EditorContent, Extension, Mark, mergeAttributes } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Underline from '@tiptap/extension-underline';
@@ -50,12 +52,18 @@ import type { DocumentFormat, RichDocumentModel } from '../types/document';
 import { prepareOriginal } from '../formats/richInPlaceDiff';
 import { sourceBinding, inputHTML, recordInput } from './sourceEditing';
 import { FormFields } from './FormFields';
-import { HangulLayoutView } from '../components/HangulLayoutView';
+import { SmartFields } from './SmartFields';
+import { candidateFields } from '../platform/formCandidates';
+import { loadDocViewState, saveDocViewState } from '../platform/docViewState';
+import { highlightTarget, listenJump } from '../platform/documentJump';
+import { HangulLayoutView, layoutParagraphs } from '../components/HangulLayoutView';
+import { LayoutViewLoading } from '../components/LayoutViewShell';
 import { OfficeLayoutView } from '../components/OfficeLayoutView';
 import { FindBar } from '../components/FindBar';
 
 interface RichDocEditorProps {
   docId: string;
+  resumeEnabled?: boolean;
   format: DocumentFormat;
   model: RichDocumentModel;
   dirty?: boolean;
@@ -152,6 +160,7 @@ function normalizeHref(raw: string): string {
 
 export function RichDocEditor({
   docId,
+  resumeEnabled = true,
   format,
   model,
   dirty,
@@ -167,12 +176,21 @@ export function RichDocEditor({
   const canViewDocxLayout = format === 'docx' && model.originalFormat === 'docx' && Boolean(model.originalBytes);
   const fonts = useDocumentFonts();
   const prevViewDocIdRef = useRef(docId);
-  const [viewMode, setViewMode] = useState<'layout' | 'edit'>(() =>
-    (isHangul || canViewDocxLayout) && Boolean(model.originalBytes) ? 'layout' : 'edit',
-  );
+  const savedView = useMemo(() => (resumeEnabled ? loadDocViewState(docId) : undefined), [docId, resumeEnabled]);
+  const [viewMode, setViewMode] = useState<'layout' | 'edit'>(() => {
+    if (savedView?.viewMode === 'edit') return 'edit';
+    if (savedView?.viewMode === 'layout' && (isHangul || canViewDocxLayout) && Boolean(model.originalBytes)) return 'layout';
+    return (isHangul || canViewDocxLayout) && Boolean(model.originalBytes) ? 'layout' : 'edit';
+  });
   const [editedPreviewBytes, setEditedPreviewBytes] = useState<Uint8Array | null>(null);
-  const [verifiedPreview, setVerifiedPreview] = useState<RichDocumentModel>();
+  // A restored draft already has edited text. Mapping it onto the original bitmap
+  // briefly exposes the wrong paragraphs. Keep live typing mounted after first paint.
   const [previewError, setPreviewError] = useState('');
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [pendingDraft, setPendingDraft] = useState(() => !!dirty);
+  const waitingForLayout = pendingDraft && dirty;
+  const canShowLayout = !waitingForLayout && !previewError;
+  const [verifiedPreview, setVerifiedPreview] = useState<RichDocumentModel>();
   const [blocked, setBlocked] = useState('');
   const [fitNote, setFitNote] = useState('');
   const fixed = model.layoutLocked || model.formMode;
@@ -182,6 +200,7 @@ export function RichDocEditor({
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [resumeCaret, setResumeCaret] = useState(false);
   const [hfOpen, setHfOpen] = useState(false);
   const [pageView, setPageView] = useState(false);
   const [linkPopoverOpen, setLinkPopoverOpen] = useState(false);
@@ -191,7 +210,12 @@ export function RichDocEditor({
   const isLayoutActive = isHangulLayoutActive || isDocxLayoutActive;
   const ignoredLayoutTexts = useMemo(() => [model.headerText ?? '', model.footerText ?? ''], [model.headerText, model.footerText]);
   const canSaveInPlace = !!model.native && !model.native.unsupported && (!dirty || verifiedPreview === model);
+  const hasSmartFields = useMemo(() => (model.native ? candidateFields(model.native).length > 0 : false), [model.native]);
   const canFill = !!model.native?.paragraphs.some(p => p.cell && !p.locked);
+  useEffect(() => {
+    if (!resumeEnabled) return;
+    saveDocViewState(docId, { viewMode });
+  }, [docId, resumeEnabled, viewMode]);
   const latestModelRef = useRef(model);
   latestModelRef.current = model;
   const onChangeRef = useRef(onChange);
@@ -214,7 +238,7 @@ export function RichDocEditor({
       TableCell,
       LinkMark,
       ResizableImage.configure({ inline: false, allowBase64: true }),
-      Placeholder.configure({ placeholder: '문서 내용을 입력하세요…' }),
+      Placeholder.configure({ placeholder: () => t('문서 내용을 입력하세요…', 'Enter document text…') }),
     ],
     content: initialContent,
     editable: !readOnly,
@@ -234,10 +258,50 @@ export function RichDocEditor({
       prevViewDocIdRef.current = docId;
       setViewMode((isHangul || canViewDocxLayout) && Boolean(model.originalBytes) ? 'layout' : 'edit');
       setEditedPreviewBytes(null);
+      setPreviewError('');
+      setPendingDraft(!!dirty);
       setHangulPageTexts([]);
       setHfOpen(false);
     }
-  }, [docId, isHangul, canViewDocxLayout, model.originalBytes]);
+  }, [docId, isHangul, canViewDocxLayout, model.originalBytes, dirty]);
+
+  useEffect(() => {
+    if (!editor) return;
+    let timer: number | undefined;
+    let observer: MutationObserver | undefined;
+    const cancel = () => { observer?.disconnect(); clearTimeout(timer); };
+    const stop = listenJump(({ sourceId, query }) => {
+      cancel();
+      if (!sourceId) {
+        if (query) { setSearchQuery(query); onFindOpenChange(true); }
+        return;
+      }
+      const locate = () => {
+        const el = document.querySelector<HTMLElement>('[data-source-id="' + CSS.escape(sourceId) + '"]');
+        if (!el || !el.getClientRects().length) return false;
+        cancel();
+        highlightTarget(el);
+        return true;
+      };
+      if (locate()) return;
+      observer = new MutationObserver(locate);
+      observer.observe(document.querySelector('main') ?? document.body, { childList: true, subtree: true });
+      timer = window.setTimeout(() => {
+        cancel();
+        const para = layoutParagraphs(editor).find(p => p.sourceId === sourceId);
+        if (!para) return;
+        // Use the same addressed paragraph when a page has no painted glyphs.
+        setViewMode('edit');
+        requestAnimationFrame(() => {
+          if (editor.isDestroyed) return;
+          const el = editor.view.nodeDOM(para.pos);
+          if (el instanceof HTMLElement) highlightTarget(el);
+        });
+      }, 950);
+    });
+    document.addEventListener('pointerdown', cancel, true);
+    return () => { cancel(); stop(); document.removeEventListener('pointerdown', cancel, true); };
+  }, [editor, onFindOpenChange]);
 
   useEffect(() => {
     if (canViewDocxLayout && findOpen) setViewMode('edit');
@@ -264,25 +328,72 @@ export function RichDocEditor({
   }, [docId, editor, model.html, dirty, model.native?.baseRevision]);
 
   useEffect(() => {
+    if (!editor) return;
+    if (resumeEnabled && savedView?.richSelection) {
+      const size = editor.state.doc.content.size;
+      const from = Math.max(1, Math.min(size - 1, savedView.richSelection.anchor));
+      const to = Math.max(1, Math.min(size - 1, savedView.richSelection.head));
+      try {
+        if (editor.state.doc.resolve(from).parent.isTextblock && editor.state.doc.resolve(to).parent.isTextblock) {
+          editor.commands.setTextSelection({ from, to });
+          setResumeCaret(true);
+        }
+      } catch {
+        // Ignore stale selection bounds on modified documents
+      }
+    }
+    const remember = () => {
+      setResumeCaret(false);
+      const { anchor, head } = editor.state.selection;
+      window.dispatchEvent(new CustomEvent('opendocs:rich-caret', { detail: { id: docId, pos: head } }));
+      if (resumeEnabled) saveDocViewState(docId, { richSelection: { anchor, head } });
+    };
+    const resume = (event: Event) => {
+      const detail = (event as CustomEvent<{ id: string; pos: number }>).detail;
+      if (detail?.id !== docId || editor.isDestroyed) return;
+      event.preventDefault();
+      const pos = detail.pos;
+      if (!Number.isSafeInteger(pos) || pos < 1 || pos >= editor.state.doc.content.size ||
+          !editor.state.doc.resolve(pos).parent.isTextblock) return;
+      // Restore the model selection silently. Only a gesture should open the phone keyboard.
+      editor.commands.setTextSelection(pos);
+      setResumeCaret(true);
+    };
+    editor.on('selectionUpdate', remember);
+    window.addEventListener('opendocs:resume-caret', resume);
+    return () => {
+      editor.off('selectionUpdate', remember);
+      window.removeEventListener('opendocs:resume-caret', resume);
+    };
+  }, [editor, docId]);
+
+  useEffect(() => {
     if (!isLayoutActive && !fixed) return;
     setVerifiedPreview(undefined);
     if (!dirty && model.originalBytes) {
+      setPendingDraft(false);
       setEditedPreviewBytes(null);
       setPreviewError('');
       return;
     }
     let cancelled = false;
+    let started = false;
     const render = () => {
+      if (started) return;
+      started = true;
       void (async () => {
         const checked = await prepareOriginal(model);
         if (cancelled) return;
-        if (!checked) throw Error('원본에 적용할 수 없는 편집입니다. 변경을 취소하세요.');
+        if (!checked) throw Error(t('원본에 적용할 수 없는 편집입니다. 변경을 취소하세요.', 'This edit cannot be applied to the original. Undo the change.'));
         setFitNote(checked.fitNote ?? '');
+        setPendingDraft(false);
         setEditedPreviewBytes(checked.bytes);
         setVerifiedPreview(model);
         setPreviewError('');
       })().catch((error: unknown) => {
-        if (!cancelled) setPreviewError(error instanceof Error ? error.message : '편집 양식 생성 실패');
+        if (cancelled) return;
+        setPendingDraft(false);
+        setPreviewError((error instanceof Error && error.message) || t('편집 양식 생성 실패', 'Could not create editable layout.'));
       });
     };
     const timer = window.setTimeout(render, 150);
@@ -293,7 +404,7 @@ export function RichDocEditor({
       window.clearTimeout(timer);
       window.removeEventListener('opendocs:flush-layout', flush);
     };
-  }, [docId, isLayoutActive, dirty, model, editor, fonts]);
+  }, [docId, isLayoutActive, dirty, model, editor, fonts, previewAttempt, fixed]);
 
   const handleImagePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -474,18 +585,18 @@ export function RichDocEditor({
         onReplaceAll={replaceAll}
       />
       {/* Formatting Ribbon */}
-      <div onMouseDown={(event) => { if (isLayoutActive && (event.target as HTMLElement).closest('button')) event.preventDefault(); }} className="editor-subbar flex items-center gap-1 px-2.5 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
+      <div onMouseDown={(event) => { if (isLayoutActive && (event.target as HTMLElement).closest('button')) event.preventDefault(); }} className="editor-subbar rich-tools flex items-center gap-1 px-2.5 py-1.5 border-b border-[var(--border)] bg-[var(--surface)] overflow-x-auto shrink-0">
         {canFill && (
           <button type="button" data-testid="form-mode" aria-pressed={!!model.formMode}
             className={`toolbar-btn shrink-0 ${model.formMode ? 'active' : ''}`}
             disabled={!model.formMode && (!!model.native?.unsupported || !!dirty)}
-            title={dirty && !model.formMode ? '저장 후 양식 작성을 시작하세요.' : '표의 칸만 수정하고 배치 보존 확인'}
+            title={dirty && !model.formMode ? t('저장 후 양식 작성을 시작하세요.', 'Save before filling the form.') : t('표의 칸만 수정하고 배치 보존 확인', 'Edit table cells only and check layout preservation')}
             onClick={() => {
               setHfOpen(false); setLinkPopoverOpen(false); onFindOpenChange(false);
               setViewMode('layout'); onFormModeChange(!model.formMode);
             }}>
             <FileText className="w-4 h-4" />
-            {model.formMode ? '양식 작성 종료' : '양식 작성'}
+            {model.formMode ? t('양식 작성 종료', 'Finish form') : t('양식 작성', 'Fill form')}
           </button>
         )}
         {!isLayoutActive && (isHangul || canViewDocxLayout) && Boolean(model.originalBytes) && (
@@ -501,10 +612,10 @@ export function RichDocEditor({
                 setViewMode('layout');
               }}
               className="toolbar-btn"
-              title="원본 양식으로 돌아가기"
+              title={t('원본 양식으로 돌아가기', 'Return to original layout')}
             >
               <Eye className="w-3.5 h-3.5" />
-              <span>← 원본 양식</span>
+              <span>{t('← 원본 양식', '← Original layout')}</span>
             </button>
             <div className="toolbar-divider" />
           </>
@@ -515,8 +626,8 @@ export function RichDocEditor({
           onClick={() => editor.chain().focus().undo().run()}
           disabled={!editor.can().undo()}
           className="toolbar-icon-btn disabled:opacity-35"
-          title="실행 취소"
-          aria-label="실행 취소"
+          title={t('실행 취소', 'Undo')}
+          aria-label={t('실행 취소', 'Undo')}
         >
           <Undo2 className="w-4 h-4" />
         </button>
@@ -525,8 +636,8 @@ export function RichDocEditor({
           onClick={() => editor.chain().focus().redo().run()}
           disabled={!editor.can().redo()}
           className="toolbar-icon-btn disabled:opacity-35"
-          title="다시 실행"
-          aria-label="다시 실행"
+          title={t('다시 실행', 'Redo')}
+          aria-label={t('다시 실행', 'Redo')}
         >
           <Redo2 className="w-4 h-4" />
         </button>
@@ -535,7 +646,7 @@ export function RichDocEditor({
 
         <fieldset disabled={model.formMode} className={model.formMode ? 'hidden' : 'contents'}>
         <select
-          aria-label="문단 스타일"
+          aria-label={t('문단 스타일', 'Paragraph style')}
           value={
             editor.isActive('heading', { level: 1 })
               ? 'h1'
@@ -554,15 +665,15 @@ export function RichDocEditor({
           }}
           className="h-7 px-2 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
         >
-          <option value="p">본문</option>
-          <option value="h1">제목 1</option>
-          <option value="h2">제목 2</option>
-          <option value="h3">제목 3</option>
+          <option value="p">{t('본문', 'Body')}</option>
+          <option value="h1">{t('제목 1', 'Heading 1')}</option>
+          <option value="h2">{t('제목 2', 'Heading 2')}</option>
+          <option value="h3">{t('제목 3', 'Heading 3')}</option>
         </select>
 
         </fieldset>
         <select
-          aria-label="글꼴 크기"
+          aria-label={t('글꼴 크기', 'Font size')}
           value={activeFontSize}
           onChange={(e) => {
             const v = e.target.value;
@@ -573,9 +684,9 @@ export function RichDocEditor({
             }
           }}
           className="h-7 px-1.5 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
-          title="글꼴 크기"
+          title={t('글꼴 크기', 'Font size')}
         >
-          <option value="">크기</option>
+          <option value="">{t('크기', 'Size')}</option>
           <option value="12px">12px</option>
           <option value="14px">14px</option>
           <option value="16px">16px</option>
@@ -585,7 +696,7 @@ export function RichDocEditor({
         </select>
 
         <select
-          aria-label="줄 간격"
+          aria-label={t('줄 간격', 'Line spacing')}
           disabled={model.formMode}
           value={activeLineHeight}
           onChange={(e) => {
@@ -597,9 +708,9 @@ export function RichDocEditor({
             }
           }}
           className="h-7 px-1.5 text-xs rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)]"
-          title="줄 간격"
+          title={t('줄 간격', 'Line spacing')}
         >
-          <option value="">줄간격</option>
+          <option value="">{t('줄간격', 'Spacing')}</option>
           <option value="1.2">1.2</option>
           <option value="1.5">1.5</option>
           <option value="1.75">1.75</option>
@@ -612,8 +723,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().toggleBold().run()}
           className={`toolbar-icon-btn ${editor.isActive('bold') ? 'active' : ''}`}
-          title="굵게"
-          aria-label="굵게"
+          title={t('굵게', 'Bold')}
+          aria-label={t('굵게', 'Bold')}
         >
           <Bold className="w-4 h-4" />
         </button>
@@ -621,8 +732,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().toggleItalic().run()}
           className={`toolbar-icon-btn ${editor.isActive('italic') ? 'active' : ''}`}
-          title="기울임"
-          aria-label="기울임"
+          title={t('기울임', 'Italic')}
+          aria-label={t('기울임', 'Italic')}
         >
           <Italic className="w-4 h-4" />
         </button>
@@ -630,8 +741,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().toggleUnderline().run()}
           className={`toolbar-icon-btn ${editor.isActive('underline') ? 'active' : ''}`}
-          title="밑줄"
-          aria-label="밑줄"
+          title={t('밑줄', 'Underline')}
+          aria-label={t('밑줄', 'Underline')}
         >
           <UnderlineIcon className="w-4 h-4" />
         </button>
@@ -639,8 +750,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().toggleStrike().run()}
           className={`toolbar-icon-btn ${editor.isActive('strike') ? 'active' : ''}`}
-          title="취소선"
-          aria-label="취소선"
+          title={t('취소선', 'Strikethrough')}
+          aria-label={t('취소선', 'Strikethrough')}
         >
           <Strikethrough className="w-4 h-4" />
         </button>
@@ -648,8 +759,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().toggleHighlight().run()}
           className={`toolbar-icon-btn ${editor.isActive('highlight') ? 'active' : ''}`}
-          title="형광펜"
-          aria-label="형광펜"
+          title={t('형광펜', 'Highlight')}
+          aria-label={t('형광펜', 'Highlight')}
         >
           <Highlighter className="w-4 h-4" />
         </button>
@@ -662,8 +773,8 @@ export function RichDocEditor({
               onClick={() => editor.chain().focus().setColor(c).run()}
               className="w-4 h-4 rounded-full border border-black/15 shrink-0 hover:scale-110 transition-transform"
               style={{ backgroundColor: c }}
-              title={`글자색 ${c}`}
-              aria-label={`글자색 ${c}`}
+              title={t(`글자색 ${c}`, `Text color ${c}`)}
+              aria-label={t(`글자색 ${c}`, `Text color ${c}`)}
             />
           ))}
         </div>
@@ -675,8 +786,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().setTextAlign('left').run()}
           className={`toolbar-icon-btn ${editor.isActive({ textAlign: 'left' }) ? 'active' : ''}`}
-          title="왼쪽 정렬"
-          aria-label="왼쪽 정렬"
+          title={t('왼쪽 정렬', 'Align left')}
+          aria-label={t('왼쪽 정렬', 'Align left')}
         >
           <AlignLeft className="w-4 h-4" />
         </button>
@@ -684,8 +795,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().setTextAlign('center').run()}
           className={`toolbar-icon-btn ${editor.isActive({ textAlign: 'center' }) ? 'active' : ''}`}
-          title="가운데 정렬"
-          aria-label="가운데 정렬"
+          title={t('가운데 정렬', 'Center')}
+          aria-label={t('가운데 정렬', 'Center')}
         >
           <AlignCenter className="w-4 h-4" />
         </button>
@@ -693,8 +804,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().setTextAlign('right').run()}
           className={`toolbar-icon-btn ${editor.isActive({ textAlign: 'right' }) ? 'active' : ''}`}
-          title="오른쪽 정렬"
-          aria-label="오른쪽 정렬"
+          title={t('오른쪽 정렬', 'Align right')}
+          aria-label={t('오른쪽 정렬', 'Align right')}
         >
           <AlignRight className="w-4 h-4" />
         </button>
@@ -705,8 +816,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().toggleBulletList().run()}
           className={`toolbar-icon-btn ${editor.isActive('bulletList') ? 'active' : ''}`}
-          title="글머리 기호"
-          aria-label="글머리 기호"
+          title={t('글머리 기호', 'Bulleted list')}
+          aria-label={t('글머리 기호', 'Bulleted list')}
         >
           <List className="w-4 h-4" />
         </button>
@@ -714,8 +825,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().toggleOrderedList().run()}
           className={`toolbar-icon-btn ${editor.isActive('orderedList') ? 'active' : ''}`}
-          title="번호 매기기"
-          aria-label="번호 매기기"
+          title={t('번호 매기기', 'Numbered list')}
+          aria-label={t('번호 매기기', 'Numbered list')}
         >
           <ListOrdered className="w-4 h-4" />
         </button>
@@ -723,8 +834,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().toggleBlockquote().run()}
           className={`toolbar-icon-btn ${editor.isActive('blockquote') ? 'active' : ''}`}
-          title="인용구"
-          aria-label="인용구"
+          title={t('인용구', 'Quote')}
+          aria-label={t('인용구', 'Quote')}
         >
           <Quote className="w-4 h-4" />
         </button>
@@ -732,8 +843,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().toggleCodeBlock().run()}
           className={`toolbar-icon-btn ${editor.isActive('codeBlock') ? 'active' : ''}`}
-          title="코드 블록"
-          aria-label="코드 블록"
+          title={t('코드 블록', 'Code block')}
+          aria-label={t('코드 블록', 'Code block')}
         >
           <Code2 className="w-4 h-4" />
         </button>
@@ -741,8 +852,8 @@ export function RichDocEditor({
           type="button"
           onClick={() => editor.chain().focus().setHorizontalRule().run()}
           className="toolbar-icon-btn"
-          title="구분선 삽입"
-          aria-label="구분선 삽입"
+          title={t('구분선 삽입', 'Insert divider')}
+          aria-label={t('구분선 삽입', 'Insert divider')}
         >
           <Minus className="w-4 h-4" />
         </button>
@@ -755,10 +866,10 @@ export function RichDocEditor({
             editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
           }
           className="toolbar-btn"
-          title="표 삽입"
+          title={t('표 삽입', 'Insert table')}
         >
           <TableIcon className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">표</span>
+          <span className="hidden md:inline">{t('표', 'Table')}</span>
         </button>
 
         {isInTable && (
@@ -768,55 +879,55 @@ export function RichDocEditor({
               onClick={() => editor.chain().focus().addRowAfter().run()}
               className="toolbar-btn text-[11px]"
             >
-              <Plus className="w-3 h-3" /> 행
+              <Plus className="w-3 h-3" /> {t('행', 'Row')}
             </button>
             <button
               type="button"
               onClick={() => editor.chain().focus().deleteRow().run()}
               className="toolbar-btn text-[11px] text-rose-600"
-              title="현재 행 삭제"
+              title={t('현재 행 삭제', 'Delete current row')}
             >
-              -행
+              {t('-행', '−Row')}
             </button>
             <button
               type="button"
               onClick={() => editor.chain().focus().addColumnAfter().run()}
               className="toolbar-btn text-[11px]"
             >
-              <Plus className="w-3 h-3" /> 열
+              <Plus className="w-3 h-3" /> {t('열', 'Col')}
             </button>
             <button
               type="button"
               onClick={() => editor.chain().focus().deleteColumn().run()}
               className="toolbar-btn text-[11px] text-rose-600"
-              title="현재 열 삭제"
+              title={t('현재 열 삭제', 'Delete current column')}
             >
-              -열
+              {t('-열', '−Col')}
             </button>
             <button
               type="button"
               onClick={() => editor.chain().focus().mergeCells().run()}
               disabled={!editor.can().mergeCells()}
               className="toolbar-btn text-[11px] disabled:opacity-40"
-              title="선택 셀 병합"
+              title={t('선택 셀 병합', 'Merge selected cells')}
             >
-              <Combine className="w-3 h-3" /> 병합
+              <Combine className="w-3 h-3" /> {t('병합', 'Merge')}
             </button>
             <button
               type="button"
               onClick={() => editor.chain().focus().splitCell().run()}
               disabled={!editor.can().splitCell()}
               className="toolbar-btn text-[11px] disabled:opacity-40"
-              title="셀 분할"
+              title={t('셀 분할', 'Split cell')}
             >
-              <SplitSquareHorizontal className="w-3 h-3" /> 분할
+              <SplitSquareHorizontal className="w-3 h-3" /> {t('분할', 'Split')}
             </button>
             <button
               type="button"
               onClick={() => editor.chain().focus().deleteTable().run()}
               className="toolbar-btn text-rose-600 text-[11px]"
             >
-              <Trash2 className="w-3 h-3" /> 표 삭제
+              <Trash2 className="w-3 h-3" /> {t('표 삭제', 'Delete table')}
             </button>
           </div>
         )}
@@ -825,10 +936,10 @@ export function RichDocEditor({
           type="button"
           onClick={() => imageInputRef.current?.click()}
           className="toolbar-btn"
-          title="이미지 삽입"
+          title={t('이미지 삽입', 'Insert image')}
         >
           <ImagePlus className="w-3.5 h-3.5" />
-          <span className="hidden md:inline">이미지</span>
+          <span className="hidden md:inline">{t('이미지', 'Image')}</span>
         </button>
         <input
           ref={imageInputRef}
@@ -867,10 +978,10 @@ export function RichDocEditor({
           data-testid="rich-link-btn"
           onClick={openLinkPopover}
           className={`toolbar-btn ${editor.isActive('link') || linkPopoverOpen ? 'is-active' : ''}`}
-          title="하이퍼링크 삽입/편집"
+          title={t('하이퍼링크 삽입/편집', 'Insert or edit hyperlink')}
         >
           <Link2 className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">링크</span>
+          <span className="hidden lg:inline">{t('링크', 'Link')}</span>
         </button>
         {editor.isActive('link') && (
           <button
@@ -881,7 +992,7 @@ export function RichDocEditor({
               setLinkPopoverOpen(false);
             }}
             className="toolbar-btn"
-            title="링크 제거"
+            title={t('링크 제거', 'Remove link')}
           >
             <Unlink className="w-3.5 h-3.5" />
           </button>
@@ -893,10 +1004,10 @@ export function RichDocEditor({
             data-testid="rich-pageview-toggle"
             onClick={() => setPageView((v) => !v)}
             className={`toolbar-btn ${pageView ? 'is-active' : ''}`}
-            title="A4 페이지 구분 보기 전환"
+            title={t('A4 페이지 구분 보기 전환', 'Toggle A4 page breaks')}
           >
             <FileText className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">페이지 뷰</span>
+            <span className="hidden xl:inline">{t('페이지 뷰', 'Page view')}</span>
           </button>
         )}
 
@@ -910,10 +1021,10 @@ export function RichDocEditor({
               data-testid="rich-hf-toggle"
               onClick={() => setHfOpen((v) => !v)}
               className={`toolbar-btn ${hfOpen ? 'active' : ''}`}
-              title="머리글·바닥글 편집"
+              title={t('머리글·바닥글 편집', 'Edit header and footer')}
             >
               <PanelTop className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">머리글·바닥글</span>
+              <span className="hidden lg:inline">{t('머리글·바닥글', 'Header & footer')}</span>
             </button>
           )}
           <button
@@ -921,17 +1032,20 @@ export function RichDocEditor({
             data-testid="rich-outline-toggle"
             onClick={() => setOutlineOpen((v) => !v)}
             className={`toolbar-btn ${outlineOpen ? 'active' : ''}`}
-            title="문서 목차(아웃라인)"
+            title={t('문서 목차(아웃라인)', 'Document outline')}
           >
             <ListTree className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline">목차</span>
+            <span className="hidden lg:inline">{t('목차', 'Outline')}</span>
           </button>
+          {!model.formMode && model.native && hasSmartFields && (
+            <SmartFields editor={editor} native={model.native} select={() => {}} compact />
+          )}
           <button
             type="button"
             onClick={() => onFindOpenChange(!findOpen)}
             className={`toolbar-icon-btn ${findOpen ? 'active' : ''}`}
-            title={isDocxLayoutActive ? '텍스트 편집에서 찾기 (Cmd/Ctrl+F)' : '찾기/바꾸기 (Cmd/Ctrl+F)'}
-            aria-label="찾기"
+            title={isDocxLayoutActive ? t('텍스트 편집에서 찾기 (Cmd/Ctrl+F)', 'Find in text editor (Cmd/Ctrl+F)') : t('찾기/바꾸기 (Cmd/Ctrl+F)', 'Find and replace (Cmd/Ctrl+F)')}
+            aria-label={t('찾기', 'Find')}
           >
             <Search className="w-4 h-4" />
           </button>
@@ -940,10 +1054,10 @@ export function RichDocEditor({
               type="button"
               onClick={() => onExportFormat('docx')}
               className="toolbar-btn text-[11px]"
-              title="DOCX로 내보내기"
+              title={t('DOCX로 내보내기', 'Export as DOCX')}
             >
               <Download className="w-3.5 h-3.5" />
-              <span>DOCX 변환</span>
+              <span>{t('DOCX 변환', 'Convert to DOCX')}</span>
             </button>
           )}
           {format !== 'hwpx' && (
@@ -951,10 +1065,10 @@ export function RichDocEditor({
               type="button"
               onClick={() => onExportFormat('hwpx')}
               className="toolbar-btn text-[11px]"
-              title="HWPX로 내보내기"
+              title={t('HWPX로 내보내기', 'Export as HWPX')}
             >
               <Download className="w-3.5 h-3.5" />
-              <span>HWPX 변환</span>
+              <span>{t('HWPX 변환', 'Convert to HWPX')}</span>
             </button>
           )}
         </div>
@@ -971,16 +1085,16 @@ export function RichDocEditor({
             type="text"
             disabled={fixed} value={model.headerText ?? ''}
             onChange={(e) => onChange({ ...model, headerText: e.target.value || undefined })}
-            placeholder="머리글 입력…"
-            aria-label="문서 머리글"
+            placeholder={t('머리글 입력…', 'Enter header…')}
+            aria-label={t('문서 머리글', 'Document header')}
             className="flex-1 min-w-[160px] px-2 py-1 rounded border border-[var(--border)] bg-[var(--paper)] text-[var(--text)] outline-none focus:border-[var(--accent)]"
           />
           <input
             type="text"
             disabled={fixed} value={model.footerText ?? ''}
             onChange={(e) => onChange({ ...model, footerText: e.target.value || undefined })}
-            placeholder="바닥글 입력…"
-            aria-label="문서 바닥글"
+            placeholder={t('바닥글 입력…', 'Enter footer…')}
+            aria-label={t('문서 바닥글', 'Document footer')}
             className="flex-1 min-w-[160px] px-2 py-1 rounded border border-[var(--border)] bg-[var(--paper)] text-[var(--text)] outline-none focus:border-[var(--accent)]"
           />
           <button
@@ -988,7 +1102,7 @@ export function RichDocEditor({
             onClick={() => setHfOpen(false)}
             className="px-2 py-1 rounded border border-[var(--border)] hover:bg-[var(--surface-hover)]"
           >
-            닫기
+            {t('닫기', 'Close')}
           </button>
         </div>
       )}
@@ -1008,7 +1122,7 @@ export function RichDocEditor({
             value={linkDraft}
             onChange={(e) => setLinkDraft(e.target.value)}
             placeholder="https://example.com"
-            aria-label="링크 URL"
+            aria-label={t('링크 URL', 'Link URL')}
             autoFocus
             className="flex-1 min-w-[200px] max-w-md px-2 py-1 rounded border border-[var(--border)] bg-[var(--paper)] text-[var(--text)] outline-none focus:border-[var(--accent)]"
           />
@@ -1016,7 +1130,7 @@ export function RichDocEditor({
             type="submit"
             className="px-2.5 py-1 rounded bg-[var(--accent)] text-white font-medium hover:opacity-90"
           >
-            적용
+            {t('적용', 'Apply')}
           </button>
           {editor.isActive('link') && (
             <button
@@ -1027,7 +1141,7 @@ export function RichDocEditor({
               }}
               className="px-2 py-1 rounded border border-[var(--border)] hover:bg-[var(--surface-hover)]"
             >
-              제거
+              {t('제거', 'Remove')}
             </button>
           )}
           <button
@@ -1035,7 +1149,7 @@ export function RichDocEditor({
             onClick={() => setLinkPopoverOpen(false)}
             className="px-2 py-1 rounded border border-[var(--border)] hover:bg-[var(--surface-hover)]"
           >
-            취소
+            {t('취소', 'Cancel')}
           </button>
         </form>
       )}
@@ -1043,7 +1157,7 @@ export function RichDocEditor({
       {model.native?.unsupported && (
         <div role="alert" className="flex items-center gap-2 px-4 py-2 text-xs text-amber-800 bg-amber-50">
           <AlertTriangle className="w-4 h-4" />
-          {model.native.unsupported} 원본 저장이 제한됩니다. 실행 취소하거나 변환 사본으로 저장하세요.
+          {model.native.unsupported} {t('원본 저장이 제한됩니다. 실행 취소하거나 변환 사본으로 저장하세요.', 'Cannot save to the original. Undo the change or save a converted copy.')}
         </div>
       )}
       {/* Format notice banner (e.g. legacy .hwp) */}
@@ -1055,10 +1169,10 @@ export function RichDocEditor({
       )}
 
       {blocked && <div role="alert" className="px-3 py-2 text-xs text-rose-700">
-        {blocked} {model.formMode?'양식 작성을 종료하면 다른 문단을 편집할 수 있습니다.':'구조를 변경하려면 원본 고정을 해제하세요.'}
-        <button type="button" className="ml-2 underline" onClick={()=>setBlocked('')}>닫기</button>
+        {blocked} {model.formMode?t('양식 작성을 종료하면 다른 문단을 편집할 수 있습니다.', 'Finish filling the form to edit other paragraphs.'):t('구조를 변경하려면 원본 고정을 해제하세요.', 'Unlock the original layout to change the structure.')}
+        <button type="button" className="ml-2 underline" onClick={()=>setBlocked('')}>{t('닫기', 'Close')}</button>
       </div>}
-      {previewError && (isLayoutActive || fixed) && <div role="alert" className="px-3 py-2 text-xs text-rose-700">
+      {previewError && (isLayoutActive || fixed) && <div role="alert" className="px-3 py-2 text-xs text-rose-700 dark:text-rose-300 max-h-[30dvh] overflow-auto break-words">
         {previewError}
       </div>}
       {/* Main Body: Outline Sidebar + Original Layout View / Fallback Paper */}
@@ -1066,15 +1180,15 @@ export function RichDocEditor({
         {outlineOpen && (
           <aside
             data-testid="rich-outline-panel"
-            aria-label="문서 목차"
+            aria-label={t('문서 목차', 'Document outline')}
             className="w-56 border-r border-[var(--border)] bg-[var(--surface)] p-3 overflow-y-auto shrink-0"
           >
             <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-2">
-              문서 목차 ({outlineItems.length})
+              {t('문서 목차 (', 'Document outline (')}{outlineItems.length})
             </div>
             {outlineItems.length === 0 ? (
               <p className="text-xs text-[var(--text-secondary)]">
-                제목(H1~H3)을 추가하면 목차가 표시됩니다.
+                {t('제목(H1~H3)을 추가하면 목차가 표시됩니다.', 'Add headings (H1–H3) to show the outline.')}
               </p>
             ) : (
               <nav className="space-y-0.5">
@@ -1097,13 +1211,29 @@ export function RichDocEditor({
           </aside>
         )}
 
-        {isDocxLayoutActive && model.originalBytes && (
-          <OfficeLayoutView key={docId} format="docx" bytes={editedPreviewBytes ?? model.originalBytes} editor={editor} native={model.native} formMode={model.formMode} ignoredTexts={ignoredLayoutTexts}
+        {isLayoutActive && previewError && <div className="m-auto max-h-full overflow-auto p-4 text-sm">
+          <p>{t('다른 문단에 입력되지 않도록 원본 편집을 일시 중지했습니다.', 'Original layout editing is paused to prevent typing in the wrong paragraph.')}</p>
+          <div className="flex flex-wrap gap-3 mt-3">
+            <button className="toolbar-btn min-h-12" onClick={() => {
+              setPendingDraft(true);
+              setPreviewError('');
+              setPreviewAttempt(value => value + 1);
+            }}>{t('양식 다시 불러오기', 'Retry layout')}</button>
+            <button className="toolbar-btn min-h-12" onClick={() => setViewMode('edit')}>
+              {t('본문 보기', 'Show text')}
+            </button>
+          </div>
+        </div>}
+        {isLayoutActive && waitingForLayout && <LayoutViewLoading />}
+        {isDocxLayoutActive && canShowLayout && model.originalBytes && (
+          <OfficeLayoutView key={docId} docId={docId} resumeEnabled={resumeEnabled} format="docx" bytes={editedPreviewBytes ?? model.originalBytes} editor={editor} native={model.native} formMode={model.formMode} ignoredTexts={ignoredLayoutTexts}
             dirty={Boolean(dirty)} onSwitchToEdit={() => setViewMode('edit')} />
         )}
 
-        {isHangulLayoutActive && (editedPreviewBytes || model.originalBytes) && (
+        {isHangulLayoutActive && canShowLayout && (editedPreviewBytes || model.originalBytes) && (
           <HangulLayoutView
+            docId={docId}
+            resumeEnabled={resumeEnabled}
             bytes={(editedPreviewBytes ?? model.originalBytes)!}
             format={format === 'hwp' ? 'hwp' : 'hwpx'}
             editor={editor} native={model.native} formMode={model.formMode} ignoredTexts={ignoredLayoutTexts}
@@ -1133,8 +1263,8 @@ export function RichDocEditor({
               onChange={(e) =>
                 onChange({ ...model, headerText: e.target.value || undefined })
               }
-              placeholder="머리글 입력…"
-              aria-label="문서 머리글"
+              placeholder={t('머리글 입력…', 'Enter header…')}
+              aria-label={t('문서 머리글', 'Document header')}
               className="w-full text-right text-xs text-[var(--text-secondary)] bg-transparent outline-none placeholder:opacity-50"
             />
           </div>
@@ -1151,8 +1281,8 @@ export function RichDocEditor({
               onChange={(e) =>
                 onChange({ ...model, footerText: e.target.value || undefined })
               }
-              placeholder="바닥글 입력…"
-              aria-label="문서 바닥글"
+              placeholder={t('바닥글 입력…', 'Enter footer…')}
+              aria-label={t('문서 바닥글', 'Document footer')}
               className="w-full text-center text-xs text-[var(--text-secondary)] bg-transparent outline-none placeholder:opacity-50"
             />
           </div>
@@ -1164,20 +1294,29 @@ export function RichDocEditor({
         data-testid="rich-status-bar"
         className="shrink-0 border-t border-[var(--border)] bg-[var(--surface)] px-3 py-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)] tabular-nums"
       >
+        {resumeCaret && editor?.isEditable && <button type="button" className="toolbar-btn font-medium" onClick={() => {
+          setResumeCaret(false);
+          if (isLayoutActive) {
+            const event = new CustomEvent('opendocs:activate-caret', { detail: editor, cancelable: true });
+            if (!window.dispatchEvent(event)) return;
+            flushSync(() => setViewMode('edit'));
+          }
+          editor.commands.focus(undefined, { scrollIntoView: true });
+        }}>{t('마지막 위치에서 입력', 'Resume typing')}</button>}
         <span>
-          {format.toUpperCase()} 편집기 · {docStats.words.toLocaleString()}단어 ·{' '}
-          {docStats.charsWithSpaces.toLocaleString()}자 (공백 포함) ·{' '}
-          {docStats.charsNoSpaces.toLocaleString()}자 (공백 제외)
+          {format.toUpperCase()} {t('편집기 ·', 'Editor ·')} {docStats.words.toLocaleString()}{t('단어 ·', ' words ·')}{' '}
+          {docStats.charsWithSpaces.toLocaleString()}{t('자 (공백 포함) ·', ' characters with spaces ·')}{' '}
+          {docStats.charsNoSpaces.toLocaleString()}{t('자 (공백 제외)', ' characters without spaces')}
         </span>
         <div className="flex items-center gap-2">
           {canSaveInPlace && (
             <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-medium">
-              {fixed && dirty ? (fitNote ? fitNote+' · 배치 검사 통과' : '배치 검사 통과') : format==='hwp' ? 'HWP 직접 편집' : '원본 XML 편집'}
+              {fixed && dirty ? (fitNote ? fitNote+t(' · 배치 검사 통과', ' · Layout check passed') : t('배치 검사 통과', 'Layout check passed')) : format==='hwp' ? t('HWP 직접 편집', 'Direct HWP editing') : t('원본 XML 편집', 'Original XML editing')}
             </span>
           )}
           <span>
-            약 {docStats.readingMins}분 읽기 · 예상 {docStats.estPages}쪽 ·{' '}
-            {isLayoutActive ? '원본 양식' : pageView ? 'A4 페이지 뷰' : '연속 스크롤 뷰'}
+            {t('약', 'About')} {docStats.readingMins}{t('분 읽기 · 예상', ' min read · approx.')} {docStats.estPages}{t('쪽 ·', ' pages ·')}{' '}
+            {isLayoutActive ? t('원본 양식', 'Original layout') : pageView ? t('A4 페이지 뷰', 'A4 page view') : t('연속 스크롤 뷰', 'Continuous view')}
           </span>
         </div>
       </div>
@@ -1189,6 +1328,6 @@ export function RichDocEditor({
 /** The preview uses the same verified archive as save. Never rebuild silently. */
 export async function serializeLiveLayout(model: RichDocumentModel, baseline?: RichDocumentModel): Promise<Uint8Array> {
   const result = await prepareOriginal(model, model.originalBaseline ?? baseline);
-  if (!result) throw Error('원본에 적용할 수 없는 편집입니다. 변환 사본으로 저장하세요.');
+  if (!result) throw Error(t('원본에 적용할 수 없는 편집입니다. 변환 사본으로 저장하세요.', 'Cannot apply this edit to the original. Save a converted copy.'));
   return result.bytes;
 }

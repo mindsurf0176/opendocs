@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
@@ -36,12 +37,15 @@ import {
 } from 'lucide-react';
 import type { PresentationModel, SlideData, SlideElement } from '../types/document';
 import { planPresentationEdits } from '../formats/pptx';
+import { listenJump } from '../platform/documentJump';
+import { loadDocViewState, saveDocViewState } from '../platform/docViewState';
 import { useUndoHistory } from '../hooks/useHistory';
 import { FindBar } from '../components/FindBar';
 import { PptxWysiwygOverlay } from '../components/PptxWysiwygOverlay';
 
 interface PresentationEditorProps {
   docId: string;
+  resumeEnabled?: boolean;
   model: PresentationModel;
   dirty?: boolean;
   protectOriginal?: boolean;
@@ -56,6 +60,7 @@ const ELEMENT_COLORS = ['#0F172A', '#1D4ED8', '#059669', '#D97706', '#DC2626', '
 
 export function PresentationEditor({
   docId,
+  resumeEnabled = true,
   model,
   dirty,
   protectOriginal,
@@ -64,13 +69,18 @@ export function PresentationEditor({
   findOpen,
   onFindOpenChange,
 }: PresentationEditorProps) {
+  const savedView = useMemo(() => (resumeEnabled ? loadDocViewState(docId) : undefined), [docId, resumeEnabled]);
   const selectSlide = (idx: number) => {
     if (onSelectSlide) onSelectSlide(idx);
     else onChange({ ...model, activeSlideIndex: idx });
   };
-  const [layoutDocId, setLayoutDocId] = useState<string | null>(() =>
-    model.originalBytes ? docId : null,
-  );
+  const [layoutDocId, setLayoutDocId] = useState<string | null>(() => {
+    if (model.originalBytes) {
+      if (savedView?.viewMode === 'edit') return null;
+      return docId;
+    }
+    return null;
+  });
   const layoutActive = layoutDocId === docId && Boolean(model.originalBytes);
   const history = useUndoHistory(
     model,
@@ -85,10 +95,10 @@ export function PresentationEditor({
   );
   const slideIdx = Math.min(model.activeSlideIndex, Math.max(0, model.slides.length - 1));
   const slide = model.slides[slideIdx];
-  const [selectedElId, setSelectedElId] = useState<string | null>(null);
+  const [selectedElId, setSelectedElId] = useState<string | null>(() => savedView?.selectedElId ?? null);
   const [editingShapeId, setEditingShapeId] = useState<string | null>(null);
   const [presenting, setPresenting] = useState(false);
-  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(() => Boolean(savedView?.notesOpen));
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [snapGuides, setSnapGuides] = useState<{ v?: number; h?: number } | null>(null);
@@ -133,6 +143,44 @@ export function PresentationEditor({
   useEffect(() => {
     if (findOpen) setLayoutDocId(null);
   }, [findOpen]);
+
+  const initialSlideRestored = useRef(false);
+  useEffect(() => {
+    if (!resumeEnabled || initialSlideRestored.current) return;
+    initialSlideRestored.current = true;
+    if (savedView?.slide !== undefined && savedView.slide >= 0 && savedView.slide < model.slides.length && savedView.slide !== slideIdx) {
+      selectSlide(savedView.slide);
+    }
+  }, [resumeEnabled, savedView, model.slides.length, slideIdx]);
+
+  useEffect(() => {
+    if (!resumeEnabled) return;
+    saveDocViewState(docId, {
+      viewMode: layoutActive ? 'layout' : 'edit',
+      slide: slideIdx,
+      selectedElId,
+      notesOpen,
+    });
+  }, [docId, resumeEnabled, layoutActive, slideIdx, selectedElId, notesOpen]);
+
+  useEffect(() => listenJump(({ slide: targetSlide, query }) => {
+    if (targetSlide && targetSlide >= 1 && targetSlide <= model.slides.length) {
+      selectSlide(targetSlide - 1);
+    }
+    if (query?.trim()) {
+      const q = query.trim().toLowerCase();
+      setLayoutDocId(null);
+      setSearchQuery(query.trim());
+      onFindOpenChange(true);
+      const slideIdxTarget = targetSlide ? targetSlide - 1 : slideIdx;
+      const targetSlideObj = model.slides[slideIdxTarget];
+      const matchEl = targetSlideObj?.elements.find((el) =>
+        (el.text ?? '').toLowerCase().includes(q)
+        || (el.tableRows ?? []).some((r) => r.some((c) => c.toLowerCase().includes(q))),
+      );
+      if (matchEl) setSelectedElId(matchEl.id);
+    }
+  }), [model.slides, slideIdx, onFindOpenChange]);
 
   useEffect(() => {
     setEditingShapeId(null);
@@ -564,7 +612,7 @@ export function PresentationEditor({
           type="button"
           onClick={() => setPresenting(false)}
           className="p-2 rounded-full bg-white/15 text-white hover:bg-white/25"
-          aria-label="발표 종료"
+          aria-label={t('발표 종료', 'End presentation')}
         >
           <X className="w-5 h-5" />
         </button>
@@ -658,7 +706,7 @@ export function PresentationEditor({
           onClick={() => selectSlide(Math.max(0, slideIdx - 1))}
           className="inline-flex items-center gap-1 px-4 py-2 rounded-md bg-white/10 text-white text-sm disabled:opacity-30 hover:bg-white/20"
         >
-          <ChevronLeft className="w-4 h-4" /> 이전
+          <ChevronLeft className="w-4 h-4" /> {t('이전', 'Previous')}
         </button>
         <button
           type="button"
@@ -666,7 +714,7 @@ export function PresentationEditor({
           onClick={() => selectSlide(Math.min(model.slides.length - 1, slideIdx + 1))}
           className="inline-flex items-center gap-1 px-4 py-2 rounded-md bg-white/10 text-white text-sm disabled:opacity-30 hover:bg-white/20"
         >
-          다음 <ChevronRight className="w-4 h-4" />
+          {t('다음', 'Next')} <ChevronRight className="w-4 h-4" />
         </button>
       </div>
     </div>
@@ -687,9 +735,9 @@ export function PresentationEditor({
       data-testid="pptx-mode-layout"
       className="toolbar-btn shrink-0"
       onClick={switchToLayout}
-      title="원본 양식으로 돌아가기"
+      title={t('원본 양식으로 돌아가기', 'Return to original layout')}
     >
-      <Eye className="w-3.5 h-3.5" /> ← 원본 양식
+      <Eye className="w-3.5 h-3.5" /> {t('← 원본 양식', '← Original layout')}
     </button>
   ) : null;
 
@@ -728,8 +776,8 @@ export function PresentationEditor({
             onClick={history.undo}
             disabled={!history.canUndo}
             className="toolbar-icon-btn disabled:opacity-35"
-            title="실행 취소 (Cmd/Ctrl+Z)"
-            aria-label="실행 취소"
+            title={t('실행 취소 (Cmd/Ctrl+Z)', 'Undo (Cmd/Ctrl+Z)')}
+            aria-label={t('실행 취소', 'Undo')}
           >
             <Undo2 className="w-4 h-4" />
           </button>
@@ -738,15 +786,15 @@ export function PresentationEditor({
             onClick={history.redo}
             disabled={!history.canRedo}
             className="toolbar-icon-btn disabled:opacity-35"
-            title="다시 실행 (Cmd/Ctrl+Shift+Z)"
-            aria-label="다시 실행"
+            title={t('다시 실행 (Cmd/Ctrl+Shift+Z)', 'Redo (Cmd/Ctrl+Shift+Z)')}
+            aria-label={t('다시 실행', 'Redo')}
           >
             <Redo2 className="w-4 h-4" />
           </button>
 
           <div className="toolbar-divider" />
           <span className="inline-flex items-center px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-medium shrink-0">
-            {planPresentationEdits(model) ? '원본 양식 편집' : '변환 사본 필요'}
+            {planPresentationEdits(model) ? t('원본 양식 편집', 'Edit original layout') : t('변환 사본 필요', 'Converted copy required')}
           </span>
 
           <div className="flex-1" />
@@ -756,10 +804,10 @@ export function PresentationEditor({
             data-testid="pptx-notes-toggle"
             onClick={() => setNotesOpen((v) => !v)}
             className={`toolbar-btn shrink-0 ${notesOpen ? 'active' : ''}`}
-            title="발표자 노트"
+            title={t('발표자 노트', 'Speaker notes')}
           >
             <StickyNote className="w-3.5 h-3.5" />
-            <span>노트</span>
+            <span>{t('노트', 'Notes')}</span>
           </button>
           <button
             type="button"
@@ -768,8 +816,8 @@ export function PresentationEditor({
               onFindOpenChange(true);
             }}
             className={`toolbar-icon-btn ${findOpen ? 'active' : ''}`}
-            title="슬라이드 검색 (Cmd/Ctrl+F)"
-            aria-label="슬라이드 검색"
+            title={t('슬라이드 검색 (Cmd/Ctrl+F)', 'Find slides (Cmd/Ctrl+F)')}
+            aria-label={t('슬라이드 검색', 'Find slides')}
           >
             <Search className="w-4 h-4" />
           </button>
@@ -779,10 +827,10 @@ export function PresentationEditor({
             data-testid="pptx-mode-edit"
             onClick={switchToEdit}
             className="toolbar-btn shrink-0"
-            title="도형·표·이미지 추가 및 레이아웃 구조 편집"
+            title={t('도형·표·이미지 추가 및 레이아웃 구조 편집', 'Add shapes, tables and images or edit layout')}
           >
             <Edit3 className="w-3.5 h-3.5" />
-            <span>구조 편집</span>
+            <span>{t('구조 편집', 'Edit structure')}</span>
           </button>
           <button
             type="button"
@@ -790,7 +838,7 @@ export function PresentationEditor({
             className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 shrink-0"
           >
             <Play className="w-3.5 h-3.5" />
-            <span>발표</span>
+            <span>{t('발표', 'Present')}</span>
           </button>
         </div>
 
@@ -806,14 +854,14 @@ export function PresentationEditor({
         {notesOpen && (
           <div className="border-t border-[var(--border)] bg-[var(--surface)] px-3 py-2 shrink-0">
             <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-              슬라이드 {slideIdx + 1} 발표자 노트
+              {t('슬라이드', 'Slide')} {slideIdx + 1} {t('발표자 노트', 'Speaker notes')}
             </div>
             <textarea
-              aria-label="발표자 노트"
+              aria-label={t('발표자 노트', 'Speaker notes')}
               value={slide?.notes ?? ''}
               onChange={(e) => updateOriginalNotes(e.target.value)}
               rows={2}
-              placeholder="이 슬라이드의 발표자 메모를 입력하세요…"
+              placeholder={t('이 슬라이드의 발표자 메모를 입력하세요…', 'Enter speaker notes for this slide…')}
               className="w-full text-xs resize-none rounded border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
           </div>
@@ -859,8 +907,8 @@ export function PresentationEditor({
           onClick={history.undo}
           disabled={!history.canUndo}
           className="toolbar-icon-btn disabled:opacity-35"
-          title="실행 취소 (Cmd/Ctrl+Z)"
-          aria-label="실행 취소"
+          title={t('실행 취소 (Cmd/Ctrl+Z)', 'Undo (Cmd/Ctrl+Z)')}
+          aria-label={t('실행 취소', 'Undo')}
         >
           <Undo2 className="w-4 h-4" />
         </button>
@@ -869,8 +917,8 @@ export function PresentationEditor({
           onClick={history.redo}
           disabled={!history.canRedo}
           className="toolbar-icon-btn disabled:opacity-35"
-          title="다시 실행 (Cmd/Ctrl+Shift+Z)"
-          aria-label="다시 실행"
+          title={t('다시 실행 (Cmd/Ctrl+Shift+Z)', 'Redo (Cmd/Ctrl+Shift+Z)')}
+          aria-label={t('다시 실행', 'Redo')}
         >
           <Redo2 className="w-4 h-4" />
         </button>
@@ -879,15 +927,15 @@ export function PresentationEditor({
 
         {model.layoutLocked && (
           <span role="status" className="text-xs text-[var(--text-secondary)]">
-            도형이나 표, 슬라이드 배치를 바꾸려면 원본 고정을 해제하세요.
+            {t('도형이나 표, 슬라이드 배치를 바꾸려면 원본 고정을 해제하세요.', 'Unlock the original layout to change shapes, tables or slide positions.')}
           </span>
         )}
         <fieldset disabled={model.layoutLocked} className="contents disabled:hidden">
         <button type="button" onClick={addSlide} className="toolbar-btn">
           <Plus className="w-3.5 h-3.5" />
-          <span>슬라이드</span>
+          <span>{t('슬라이드', 'Slide')}</span>
         </button>
-        <button type="button" onClick={duplicateSlide} className="toolbar-icon-btn" title="복제">
+        <button type="button" onClick={duplicateSlide} className="toolbar-icon-btn" title={t('복제', 'Duplicate')}>
           <Copy className="w-4 h-4" />
         </button>
         <button
@@ -895,7 +943,7 @@ export function PresentationEditor({
           onClick={deleteSlide}
           disabled={model.slides.length <= 1}
           className="toolbar-icon-btn text-rose-600 disabled:opacity-35"
-          title="슬라이드 삭제"
+          title={t('슬라이드 삭제', 'Delete slide')}
         >
           <Trash2 className="w-4 h-4" />
         </button>
@@ -904,8 +952,8 @@ export function PresentationEditor({
           onClick={() => moveSlide(-1)}
           disabled={slideIdx === 0}
           className="toolbar-icon-btn disabled:opacity-35"
-          title="슬라이드 앞으로 이동"
-          aria-label="슬라이드 앞으로 이동"
+          title={t('슬라이드 앞으로 이동', 'Move slide earlier')}
+          aria-label={t('슬라이드 앞으로 이동', 'Move slide earlier')}
         >
           <ArrowUp className="w-4 h-4" />
         </button>
@@ -914,8 +962,8 @@ export function PresentationEditor({
           onClick={() => moveSlide(1)}
           disabled={slideIdx === model.slides.length - 1}
           className="toolbar-icon-btn disabled:opacity-35"
-          title="슬라이드 뒤로 이동"
-          aria-label="슬라이드 뒤로 이동"
+          title={t('슬라이드 뒤로 이동', 'Move slide later')}
+          aria-label={t('슬라이드 뒤로 이동', 'Move slide later')}
         >
           <ArrowDown className="w-4 h-4" />
         </button>
@@ -924,13 +972,13 @@ export function PresentationEditor({
 
         <button type="button" onClick={addTextBox} className="toolbar-btn">
           <Type className="w-3.5 h-3.5" />
-          <span>텍스트</span>
+          <span>{t('텍스트', 'Text')}</span>
         </button>
         <button
           type="button"
           onClick={() => addShape('roundRect')}
           className="toolbar-icon-btn"
-          title="사각형 추가"
+          title={t('사각형 추가', 'Add rectangle')}
         >
           <Square className="w-4 h-4" />
         </button>
@@ -938,7 +986,7 @@ export function PresentationEditor({
           type="button"
           onClick={() => addShape('ellipse')}
           className="toolbar-icon-btn"
-          title="원 추가"
+          title={t('원 추가', 'Add circle')}
         >
           <Circle className="w-4 h-4" />
         </button>
@@ -946,7 +994,7 @@ export function PresentationEditor({
           type="button"
           onClick={addTable}
           className="toolbar-icon-btn"
-          title="표 추가"
+          title={t('표 추가', 'Add table')}
         >
           <TableIcon className="w-4 h-4" />
         </button>
@@ -954,7 +1002,7 @@ export function PresentationEditor({
           type="button"
           onClick={() => imgInputRef.current?.click()}
           className="toolbar-icon-btn"
-          title="이미지 추가"
+          title={t('이미지 추가', 'Add image')}
         >
           <ImagePlus className="w-4 h-4" />
         </button>
@@ -986,13 +1034,13 @@ export function PresentationEditor({
                     )
                   }
                   className="w-13 h-7 px-1.5 text-xs font-mono rounded border border-[var(--border)] bg-[var(--surface)]"
-                  title="글자 크기"
+                  title={t('글자 크기', 'Font size')}
                 />
                 <button
                   type="button"
                   onClick={() => updateElement(selectedEl.id, { bold: !selectedEl.bold }, true)}
                   className={`toolbar-icon-btn ${selectedEl.bold ? 'active' : ''}`}
-                  title="굵게"
+                  title={t('굵게', 'Bold')}
                 >
                   <Bold className="w-4 h-4" />
                 </button>
@@ -1000,7 +1048,7 @@ export function PresentationEditor({
                   type="button"
                   onClick={() => updateElement(selectedEl.id, { italic: !selectedEl.italic }, true)}
                   className={`toolbar-icon-btn ${selectedEl.italic ? 'active' : ''}`}
-                  title="기울임"
+                  title={t('기울임', 'Italic')}
                 >
                   <Italic className="w-4 h-4" />
                 </button>
@@ -1008,7 +1056,7 @@ export function PresentationEditor({
                   type="button"
                   onClick={() => updateElement(selectedEl.id, { align: 'left' }, true)}
                   className={`toolbar-icon-btn ${selectedEl.align === 'left' ? 'active' : ''}`}
-                  title="텍스트 왼쪽 정렬"
+                  title={t('텍스트 왼쪽 정렬', 'Align text left')}
                 >
                   <AlignLeft className="w-4 h-4" />
                 </button>
@@ -1016,7 +1064,7 @@ export function PresentationEditor({
                   type="button"
                   onClick={() => updateElement(selectedEl.id, { align: 'center' }, true)}
                   className={`toolbar-icon-btn ${selectedEl.align === 'center' ? 'active' : ''}`}
-                  title="텍스트 가운데 정렬"
+                  title={t('텍스트 가운데 정렬', 'Center text')}
                 >
                   <AlignCenter className="w-4 h-4" />
                 </button>
@@ -1024,7 +1072,7 @@ export function PresentationEditor({
                   type="button"
                   onClick={() => updateElement(selectedEl.id, { align: 'right' }, true)}
                   className={`toolbar-icon-btn ${selectedEl.align === 'right' ? 'active' : ''}`}
-                  title="텍스트 오른쪽 정렬"
+                  title={t('텍스트 오른쪽 정렬', 'Align text right')}
                 >
                   <AlignRight className="w-4 h-4" />
                 </button>
@@ -1046,9 +1094,9 @@ export function PresentationEditor({
                     updateElement(selectedEl.id, { tableRows: nextRows }, true);
                   }}
                   className="toolbar-btn text-[11px]"
-                  title="행 추가"
+                  title={t('행 추가', 'Add row')}
                 >
-                  +행
+                  {t('+행', '+Row')}
                 </button>
                 <button
                   type="button"
@@ -1063,9 +1111,9 @@ export function PresentationEditor({
                     );
                   }}
                   className="toolbar-btn text-[11px] disabled:opacity-35"
-                  title="마지막 행 삭제"
+                  title={t('마지막 행 삭제', 'Remove last row')}
                 >
-                  -행
+                  {t('-행', '−Row')}
                 </button>
                 <button
                   type="button"
@@ -1078,9 +1126,9 @@ export function PresentationEditor({
                     updateElement(selectedEl.id, { tableRows: nextRows }, true);
                   }}
                   className="toolbar-btn text-[11px]"
-                  title="열 추가"
+                  title={t('열 추가', 'Add column')}
                 >
-                  +열
+                  {t('+열', '+Col')}
                 </button>
                 <button
                   type="button"
@@ -1095,9 +1143,9 @@ export function PresentationEditor({
                     );
                   }}
                   className="toolbar-btn text-[11px] disabled:opacity-35"
-                  title="마지막 열 삭제"
+                  title={t('마지막 열 삭제', 'Remove last column')}
                 >
-                  -열
+                  {t('-열', '−Col')}
                 </button>
                 <div className="toolbar-divider" />
               </>
@@ -1117,7 +1165,7 @@ export function PresentationEditor({
                   }
                   className="w-4 h-4 rounded-full border border-black/20 shrink-0"
                   style={{ backgroundColor: hex }}
-                  title={`색상 ${hex}`}
+                  title={t(`색상 ${hex}`, `Color ${hex}`)}
                 />
               ))}
             </div>
@@ -1128,7 +1176,7 @@ export function PresentationEditor({
               type="button"
               onClick={() => updateElement(selectedEl.id, { x: 4 }, true)}
               className="toolbar-icon-btn"
-              title="캔버스 왼쪽 맞춤"
+              title={t('캔버스 왼쪽 맞춤', 'Align left on canvas')}
             >
               <AlignHorizontalJustifyStart className="w-4 h-4" />
             </button>
@@ -1138,7 +1186,7 @@ export function PresentationEditor({
                 updateElement(selectedEl.id, { x: Math.max(0, (100 - selectedEl.w) / 2) }, true)
               }
               className="toolbar-icon-btn"
-              title="캔버스 가로 가운데"
+              title={t('캔버스 가로 가운데', 'Center horizontally')}
             >
               <AlignHorizontalJustifyCenter className="w-4 h-4" />
             </button>
@@ -1148,7 +1196,7 @@ export function PresentationEditor({
                 updateElement(selectedEl.id, { x: Math.max(0, 96 - selectedEl.w) }, true)
               }
               className="toolbar-icon-btn"
-              title="캔버스 오른쪽 맞춤"
+              title={t('캔버스 오른쪽 맞춤', 'Align right on canvas')}
             >
               <AlignHorizontalJustifyEnd className="w-4 h-4" />
             </button>
@@ -1158,7 +1206,7 @@ export function PresentationEditor({
                 updateElement(selectedEl.id, { y: Math.max(0, (100 - selectedEl.h) / 2) }, true)
               }
               className="toolbar-icon-btn"
-              title="캔버스 세로 가운데"
+              title={t('캔버스 세로 가운데', 'Center vertically')}
             >
               <AlignVerticalJustifyCenter className="w-4 h-4" />
             </button>
@@ -1169,7 +1217,7 @@ export function PresentationEditor({
               type="button"
               onClick={() => moveElementLayer(1)}
               className="toolbar-icon-btn"
-              title="앞으로 가져오기"
+              title={t('앞으로 가져오기', 'Bring forward')}
             >
               <BringToFront className="w-4 h-4" />
             </button>
@@ -1177,7 +1225,7 @@ export function PresentationEditor({
               type="button"
               onClick={() => moveElementLayer(-1)}
               className="toolbar-icon-btn"
-              title="뒤로 보내기"
+              title={t('뒤로 보내기', 'Send backward')}
             >
               <SendToBack className="w-4 h-4" />
             </button>
@@ -1185,8 +1233,8 @@ export function PresentationEditor({
               type="button"
               onClick={duplicateSelectedElement}
               className="toolbar-icon-btn"
-              title="요소 복제 (Cmd/Ctrl+D)"
-              aria-label="요소 복제"
+              title={t('요소 복제 (Cmd/Ctrl+D)', 'Duplicate element (Cmd/Ctrl+D)')}
+              aria-label={t('요소 복제', 'Duplicate element')}
             >
               <CopyPlus className="w-4 h-4" />
             </button>
@@ -1195,14 +1243,14 @@ export function PresentationEditor({
               type="button"
               onClick={deleteSelectedElement}
               className="toolbar-btn text-rose-600"
-              title="선택 요소 삭제"
+              title={t('선택 요소 삭제', 'Delete selection')}
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
           </div>
         ) : (
           <div className="flex items-center gap-1 text-xs text-[var(--text-secondary)] shrink-0">
-            <span className="hidden sm:inline">배경</span>
+            <span className="hidden sm:inline">{t('배경', 'Background')}</span>
             {SLIDE_BG_PRESETS.map((hex) => (
               <button
                 key={hex}
@@ -1214,7 +1262,7 @@ export function PresentationEditor({
                     : 'border-black/20'
                 }`}
                 style={{ backgroundColor: hex }}
-                title={`슬라이드 배경 ${hex}`}
+                title={t(`슬라이드 배경 ${hex}`, `Slide background ${hex}`)}
               />
             ))}
           </div>
@@ -1227,8 +1275,8 @@ export function PresentationEditor({
           type="button"
           onClick={() => onFindOpenChange(!findOpen)}
           className={`toolbar-icon-btn ${findOpen ? 'active' : ''}`}
-          title="슬라이드 검색 (Cmd/Ctrl+F)"
-          aria-label="슬라이드 검색"
+          title={t('슬라이드 검색 (Cmd/Ctrl+F)', 'Find slides (Cmd/Ctrl+F)')}
+          aria-label={t('슬라이드 검색', 'Find slides')}
         >
           <Search className="w-4 h-4" />
         </button>
@@ -1239,7 +1287,7 @@ export function PresentationEditor({
           className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 shrink-0"
         >
           <Play className="w-3.5 h-3.5" />
-          <span>발표</span>
+          <span>{t('발표', 'Present')}</span>
         </button>
       </div>
 
@@ -1252,9 +1300,9 @@ export function PresentationEditor({
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
           <span>
             {(model.preservedFeatures?.length ?? 0) > 0 && <>
-              <strong>{model.preservedFeatures?.join(', ')}</strong> 서식이 달라질 수 있습니다.{' '}
+              <strong>{model.preservedFeatures?.join(', ')}</strong> {t('서식이 달라질 수 있습니다.', 'Formatting may change.')}{' '}
             </>}
-            이 변경은 변환 사본으로 저장해 주세요.
+            {t('이 변경은 변환 사본으로 저장해 주세요.', 'Save this change as a converted copy.')}
           </span>
         </div>
       )}
@@ -1290,7 +1338,7 @@ export function PresentationEditor({
                         }}
                         disabled={idx === 0}
                         className="p-0.5 hover:text-[var(--text-primary)] disabled:opacity-30"
-                        title="위로"
+                        title={t('위로', 'Move up')}
                       >
                         <ArrowUp className="w-3 h-3" />
                       </button>
@@ -1302,7 +1350,7 @@ export function PresentationEditor({
                         }}
                         disabled={idx === model.slides.length - 1}
                         className="p-0.5 hover:text-[var(--text-primary)] disabled:opacity-30"
-                        title="아래로"
+                        title={t('아래로', 'Move down')}
                       >
                         <ArrowDown className="w-3 h-3" />
                       </button>
@@ -1362,6 +1410,7 @@ export function PresentationEditor({
             }}
           >
             <div
+              data-paper-preview=""
               ref={canvasRef}
               onPointerMove={onCanvasPointerMove}
               onPointerUp={onCanvasPointerUp}
@@ -1427,7 +1476,7 @@ export function PresentationEditor({
                               }
                             }}
                             onPointerDown={(e) => e.stopPropagation()}
-                            placeholder="도형 텍스트…"
+                            placeholder={t('도형 텍스트…', 'Shape text…')}
                             style={{
                               fontSize: `${el.fontSize ?? 16}px`,
                               fontWeight: el.bold ? 700 : 400,
@@ -1448,7 +1497,7 @@ export function PresentationEditor({
                             }}
                             className="w-full whitespace-pre-wrap break-words leading-snug pointer-events-none"
                           >
-                            {el.text || (isSelected ? '더블클릭해 텍스트 입력' : '')}
+                            {el.text || (isSelected ? t('더블클릭해 텍스트 입력', 'Double-click to enter text') : '')}
                           </span>
                         )}
                       </div>
@@ -1457,7 +1506,7 @@ export function PresentationEditor({
                     {el.type === 'image' && el.imageDataUrl && (
                       <img
                         src={el.imageDataUrl}
-                        alt="슬라이드 이미지"
+                        alt={t('슬라이드 이미지', 'Slide image')}
                         draggable={false}
                         className="w-full h-full object-contain pointer-events-none"
                       />
@@ -1515,7 +1564,7 @@ export function PresentationEditor({
                       <div
                         onPointerDown={(e) => startPointerDrag(e, el, 'resize')}
                         className="absolute -right-1.5 -bottom-1.5 w-3.5 h-3.5 rounded-full bg-[var(--accent)] border-2 border-white cursor-nwse-resize"
-                        title="크기 조절"
+                        title={t('크기 조절', 'Resize')}
                       />
                     )}
                   </div>
@@ -1542,14 +1591,14 @@ export function PresentationEditor({
           <div className="border-t border-[var(--border)] bg-[var(--surface)] px-4 py-2 shrink-0">
             <div className="flex items-center justify-between mb-1">
               <span className="text-[11px] font-medium text-[var(--text-secondary)]">
-                발표자 노트 (슬라이드 {slideIdx + 1} / {model.slides.length})
+                {t('발표자 노트 (슬라이드', 'Speaker notes (slide ')} {slideIdx + 1} / {model.slides.length})
               </span>
             </div>
             <textarea
               value={slide.notes}
               onChange={(e) => updateSlide((s) => ({ ...s, notes: e.target.value }))}
               rows={2}
-              placeholder="이 슬라이드의 발표자 메모를 입력하세요…"
+              placeholder={t('이 슬라이드의 발표자 메모를 입력하세요…', 'Enter speaker notes for this slide…')}
               className="w-full text-xs resize-none rounded border border-[var(--border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
             />
           </div>

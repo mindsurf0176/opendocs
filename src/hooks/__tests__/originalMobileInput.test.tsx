@@ -80,6 +80,49 @@ describe('original mobile input', () => {
     await act(async () => { editor.commands.undo(); });
     expect(editor.getText()).toContain('원문');
   });
+  it('preserves the marked span across save, continued input and a rapid field change', async () => {
+    await mount();
+    await composingText('ㅎ');
+    input().innerHTML = '<span>ㅎ</span>';
+    const marked = input().firstChild!;
+    await act(async () => window.dispatchEvent(new Event('opendocs:flush-layout')));
+    expect(editor.getText()).toBe('ㅎ\n\n고정\n\n마지막');
+    marked.textContent = '한';
+    await act(async () => {
+      input().dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+      editor.view.dispatch(editor.state.tr.setMeta('unrelated', true));
+    });
+    expect(input().firstChild).toBe(marked);
+    expect(input().textContent).toBe('한');
+    await act(async () => tool('다음 칸').click());
+    await act(async () => tool('다음 칸').click());
+    await act(async () => input().dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })));
+    await flush();
+    expect(input().textContent).toBe('마지막');
+    expect(editor.getText()).toBe('한\n\n고정\n\n마지막');
+  });
+  it('keeps the WebKit line and UTF-16 caret together in the editor and magnifier', async () => {
+    await mount();
+    input().innerHTML = '앞<div>한글</div>';
+    const line = input().lastChild!.firstChild!;
+    window.getSelection()!.setBaseAndExtent(line, 1, line, 1);
+    await act(async () => input().dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertParagraph' })));
+    expect(editor.state.doc.firstChild?.textBetween(0, 4, '\n', '\n')).toBe('앞\n한글');
+    expect(editor.state.selection.$head.parentOffset).toBe(3);
+    expect(document.querySelector('[aria-label="커서 주변 확대"]')?.textContent).toBe('한글');
+  });
+  it('keeps a DOM-only filler after Shift+Enter without introducing a second saved break', async () => {
+    await mount();
+    await act(async () => input().dispatchEvent(new KeyboardEvent('keydown', {
+      bubbles: true, key: 'Enter', shiftKey: true, cancelable: true,
+    })));
+    expect(input().lastElementChild?.hasAttribute('data-layout-filler')).toBe(true);
+    expect(readLayoutText(input())).toBe('원문\n');
+    expect(window.getSelection()?.focusOffset).toBe(2);
+    expect(editor.getHTML()).not.toContain('data-layout-filler');
+    await act(async () => input().blur());
+    expect(editor.state.doc.firstChild?.content.size).toBe(3);
+  });
   it('moves across eligible fields, skips locked paragraphs, and completes without changing zoom', async () => {
     await mount(true);
     host.style.transform = 'scale(1.75)';
@@ -186,10 +229,8 @@ it('scrolls the source caret at user zoom without resizing the app and reserves 
   Object.defineProperties(scroller, { scrollHeight: { value: 1000 }, clientHeight: { value: 400 } });
   vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue({ top: 0, bottom: 400, left: 0, right: 200 } as DOMRect);
   vi.spyOn(field, 'getBoundingClientRect').mockReturnValue({ top: 500, bottom: 520, left: 240, right: 241 } as DOMRect);
-  vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(() => ({
-    top: 500.25 - scroller.scrollTop, bottom: 520.25 - scroller.scrollTop, height: 20,
-    left: 240 - scroller.scrollLeft, right: 241 - scroller.scrollLeft,
-  } as DOMRect));
+  vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(() =>
+    new DOMRect(240 - scroller.scrollLeft, 500.25 - scroller.scrollTop, 1, 20));
   const tools = document.createElement('div'); tools.dataset.originalInputTools = 'true'; document.body.append(tools);
   let toolsTop = 300;
   vi.spyOn(tools, 'getBoundingClientRect').mockImplementation(() => ({ top: toolsTop, height: 100 } as DOMRect));

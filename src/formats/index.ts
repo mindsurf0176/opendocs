@@ -25,6 +25,20 @@ export async function openDocumentFromBytes(
   options?: { id?: string; nativeHandle?: unknown; nativePath?: string; forceFormat?: DocumentFormat; layoutLocked?: boolean },
 ): Promise<OpenDocument> {
   const format = options?.forceFormat ?? (await detectDocumentFormat(name, bytes));
+  if (['docx', 'xlsx', 'pptx', 'hwpx', 'hwp', 'xls'].includes(format)) {
+    if (!bytes.length) throw Error(format.toUpperCase() + ' 파일이 비어 있습니다. 원본을 다시 받아 주세요.');
+    try {
+      return await openDetectedDocument(name, bytes, format, options);
+    } catch (error) {
+      if (error instanceof Error && /[가-힣]/.test(error.message)) throw error;
+      throw Error(format.toUpperCase() + ' 문서를 읽지 못했습니다. 파일이 손상되었거나 암호로 보호되어 있는지 확인하고 원본 앱에서 다시 저장해 주세요.', { cause: error });
+    }
+  }
+  return openDetectedDocument(name, bytes, format, options);
+}
+
+async function openDetectedDocument(name: string, bytes: Uint8Array, format: DocumentFormat,
+  options: Parameters<typeof openDocumentFromBytes>[2]): Promise<OpenDocument> {
   const id = options?.id ?? makeDocId();
   const layoutLocked = options?.layoutLocked ?? true;
 
@@ -324,7 +338,7 @@ export async function createSampleDocument(kind: SampleTemplateKey): Promise<Ope
     const content = JSON.stringify(
       {
         app: 'OpenDocs',
-        version: '0.2.0',
+        version: '0.2.1',
         platforms: ['web', 'macos', 'windows', 'linux', 'ios', 'android'],
         formats: ['md', 'txt', 'json', 'yaml', 'docx', 'hwpx', 'hwp', 'xlsx', 'csv', 'pptx', 'pdf'],
         offlineFirst: true,

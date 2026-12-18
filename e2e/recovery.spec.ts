@@ -105,8 +105,11 @@ test('switching tabs flushes the right DOCX, reopening and restoring do not over
   await page.reload();
   const rec = page.getByRole('region', { name: '이 기기에 저장된 최근 문서' });
   await rec.getByRole('button', { name: /프로젝트-보고서.docx 복구/ }).click();
-  await expect(page.locator('[data-source-id]').first()).toBeVisible();
-  await page.locator('[data-source-id]').first().click();
+  const firstTarget = page.locator('[data-source-id]').first();
+  await expect(firstTarget).toBeVisible();
+  // The first actionable paragraph must already belong to the restored draft.
+  expect(await firstTarget.getAttribute('data-source-id')).toBe('word/document.xml#0.0');
+  await firstTarget.click();
   await expect(page.getByTestId('layout-live-editor')).toHaveText('2026년 3분기 프로젝트 보고서');
   await page.getByRole('button', { name: '홈 화면' }).click();
   await rec.getByRole('button', { name: /docx 이전 버전/ }).click();
@@ -115,6 +118,30 @@ test('switching tabs flushes the right DOCX, reopening and restoring do not over
   await expect(page.getByTestId('layout-live-editor')).toHaveText('2026년 4분기 프로젝트 보고서');
   await expect(page.getByRole('navigation').getByText('복원본-프로젝트-보고서.docx')).toBeVisible();
   expect(await title(page)).toContain('3분기');
+});
+
+test('switching UI language preserves the open Word edit and its recovered draft', async ({ page }) => {
+  await openWord(page);
+  const edited = '검토용 제목 OpenDocs';
+  // Paragraphs can finish mapping in a different order while Word repaints.
+  const heading = page.locator('[data-source-id="word/document.xml#0.0"]');
+  const editor = page.getByTestId('layout-live-editor');
+  await heading.click();
+  await expect(editor).toHaveText('2026년 4분기 프로젝트 보고서');
+  await editor.fill(edited);
+  await page.getByRole('button', { name: '홈 화면' }).click();
+  await page.getByRole('combobox', { name: '언어' }).selectOption('en');
+  const recent = page.getByRole('region', { name: 'Recent documents on this device' });
+  const recover = recent.getByRole('button', { name: /프로젝트-보고서\.docx Recover/ });
+  await expect(recover).toBeVisible();
+  await page.getByRole('navigation', { name: 'Open documents' }).getByText('프로젝트-보고서.docx').click();
+  await heading.click();
+  await expect(editor).toHaveText(edited);
+  await page.reload();
+  await expect(page.getByRole('combobox', { name: 'Language' })).toHaveValue('en');
+  await recover.click();
+  await heading.click();
+  await expect(editor).toHaveText(edited);
 });
 
 test('recent list reads only catalog metadata and hiding names survives a restart', async ({ page }) => {
@@ -168,7 +195,7 @@ test('background checkpoints keep the original, bound history and protect drafts
   await page.keyboard.press('Escape');
   await expect(recent.getByText(/\.txt$/)).toBeVisible();
   await recent.getByRole('button', { name: '최근 문서 설정' }).click();
-  await page.getByRole('combobox').selectOption('7');
+  await page.getByRole('combobox', { name: /저장한 기록 보관 기간/ }).selectOption('7');
   await page.keyboard.press('Escape');
   await expect(recent.getByText(/\.txt$/)).toHaveCount(0);
   await expect(recent.getByText('복구')).toBeVisible();

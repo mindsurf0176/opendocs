@@ -152,6 +152,20 @@ describe('large DOCX measurement session', () => {
     expect(loadOfficeLayout).toHaveBeenCalledOnce();
     session.destroy();
   });
+  it('drops the idle probe and recreates it for a later page without changing the source', async () => {
+    const { session, lines, destroy, bytes } = await setup();
+    const before = bytes.slice();
+    const schedule = globalThis.setTimeout;
+    const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms: number) =>
+      schedule(fn, ms === 15_000 ? 1 : ms)) as typeof setTimeout);
+    try {
+      expect(await lines()).toHaveLength(1);
+      await vi.waitFor(() => expect(destroy).toHaveBeenCalledOnce());
+      expect(await lines()).toHaveLength(1);
+      expect(loadOfficeLayout).toHaveBeenCalledTimes(2);
+      expect(bytes).toEqual(before);
+    } finally { timer.mockRestore(); session.destroy(); }
+  });
   it('rejects excessive render dimensions before opening a copy', async () => {
     const { session } = await setup();
     const original = document.createElement('canvas');

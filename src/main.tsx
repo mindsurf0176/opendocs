@@ -11,8 +11,9 @@ const disposeViewport = installMobileViewport(document.getElementById('root')!);
 import.meta.hot?.dispose(disposeViewport);
 
 // Metadata only. Opening the first document must use the same fonts as later saves.
-void restoreLocalFonts().then(() => createRoot(document.getElementById('root')!).render(
+void restoreLocalFonts();
+createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
   </StrictMode>,
-));
+);

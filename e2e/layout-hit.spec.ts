@@ -104,7 +104,22 @@ test.describe('touch in the original layout', () => {
   }
 });
 
-for (const format of ['docx', 'hwpx']) {
+for (const format of ['docx', 'hwpx', 'hwp']) {
+  test(`${format} keeps the active line in place during toolbar zoom`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, format);
+    await page.mouse.click(...await point(page, 1, .06));
+    await expectCaret(page, '둘째 문장', 0);
+    const caretY = () => page.evaluate(() => getSelection()!.getRangeAt(0).getBoundingClientRect().top);
+    const before = await caretY();
+    const canvas = page.locator('[data-testid="docx-layout-canvas"],[data-testid="hangul-layout-page"]').first();
+    const width = (await canvas.boundingBox())!.width;
+    for (let i = 0; i < 2; i++) await page.getByRole('button', { name: '확대', exact: true }).click();
+    await expect.poll(async () => (await canvas.boundingBox())!.width).toBeGreaterThan(width * 1.4);
+    await expectCaret(page, '둘째 문장', 0);
+    await expect.poll(async () => Math.abs(await caretY() - before)).toBeLessThan(6);
+  });
+
   test(`${format} uses the resized page after zoom, horizontal scrolling and fit`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await open(page, format);
@@ -113,6 +128,7 @@ for (const format of ['docx', 'hwpx']) {
     for (let i = 0; i < 2; i++) await page.getByRole('button', { name: '확대', exact: true }).click();
     await expect.poll(async () => (await canvas.boundingBox())!.width).toBeGreaterThan(fit * 1.4);
     expect(await page.locator('[data-layout-scroller]').evaluate(el => el.scrollTop)).toBeLessThanOrEqual(1);
+    await expect(page.locator('[data-source-id]').first()).toBeInViewport();
     await canvas.evaluate(node => {
       for (let el = node.parentElement; el; el = el.parentElement) {
         if (getComputedStyle(el).overflowX === 'auto') { el.scrollLeft = el.scrollWidth; break; }

@@ -6,9 +6,13 @@ use tauri::State;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use tauri::{Emitter, Manager};
 
+mod apple_scan;
 mod atomic_save;
 #[cfg(target_os = "ios")]
 mod ios_export;
+#[cfg(target_os = "macos")]
+mod mac_menu;
+mod mac_native;
 mod mobile_billing;
 mod original_renderer;
 #[cfg(target_os = "macos")]
@@ -78,9 +82,17 @@ async fn read_local_file(
 }
 
 #[tauri::command]
-async fn write_local_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
+async fn write_local_file(
+    path: String,
+    bytes: Vec<u8>,
+    expected_sha256: Option<String>,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        atomic_save::replace(std::path::Path::new(&path), &bytes)
+        atomic_save::replace_verified(
+            std::path::Path::new(&path),
+            &bytes,
+            expected_sha256.as_deref(),
+        )
     })
     .await
     .map_err(|_| "저장 작업이 중단되었습니다.")?
@@ -217,7 +229,25 @@ pub fn run() {
     let initial_files = collect_cli_file_args();
 
     let app = tauri::Builder::default()
+        // iPadOS can send the same user agent as macOS. Expose the compiled target
+        // before the webview resolves entitlements or opens a document.
+        .append_invoke_initialization_script(format!(
+            "\nObject.defineProperty(window, '__OPENDOCS_OS__', {{ value: '{}' }});",
+            std::env::consts::OS
+        ))
+        .setup(|_app| {
+            #[cfg(target_os = "ios")]
+            mobile_billing::observe_storekit(_app.handle().clone());
+            #[cfg(target_os = "macos")]
+            {
+                let recent = mac_native::mac_list_recent_documents();
+                let _ = mac_menu::install_menu(_app.handle(), &recent);
+                mac_native::register_services(_app.handle().clone());
+            }
+            Ok(())
+        })
         .manage(PendingOpenFiles(Mutex::new(initial_files)))
+        .manage(mac_native::PendingServiceActions::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
@@ -226,6 +256,8 @@ pub fn run() {
             export_ios_file,
             update_ios_original,
             open_print_pdf,
+            apple_scan::apple_scan,
+            apple_scan::save_scan_copy,
             render_print_html_pdf,
             original_renderer::original_renderer_available,
             original_renderer::libreoffice_renderer_available,
@@ -233,6 +265,16 @@ pub fn run() {
             original_renderer::render_original_pdf,
             stat_local_file,
             take_pending_open_files,
+            mac_native::mac_note_recent_document,
+            mac_native::mac_list_recent_documents,
+            mac_native::mac_clear_recent_documents,
+            mac_native::mac_create_bookmark,
+            mac_native::mac_resolve_bookmark,
+            mac_native::mac_quicklook_preview,
+            mac_native::mac_quicklook_preview_bytes,
+            mac_native::mac_batch_print_pdfs,
+            mac_native::mac_sync_recent_menu,
+            mac_native::mac_take_pending_service_actions,
             mobile_billing::mobile_billing_product,
             mobile_billing::mobile_billing_check,
             mobile_billing::mobile_billing_purchase,
@@ -244,17 +286,36 @@ pub fn run() {
     app.run(|app_handle, event| {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         if let tauri::RunEvent::Opened { urls } = event {
-            let paths: Vec<String> = urls
-                .into_iter()
-                .filter_map(|url| {
-                    #[cfg(target_os = "ios")]
-                    return (url.scheme() == "file").then(|| url.to_string());
-                    #[cfg(target_os = "macos")]
-                    url.to_file_path()
-                        .ok()
-                        .map(|path| path.to_string_lossy().into_owned())
-                })
-                .collect();
+            let mut paths: Vec<String> = Vec::new();
+            for url in urls {
+                #[cfg(target_os = "macos")]
+                if url.scheme() == "opendocs" && url.host_str() == Some("batch") {
+                    let mut action = String::new();
+                    let mut batch_paths: Vec<String> = Vec::new();
+                    for (k, v) in url.query_pairs() {
+                        if k == "action" {
+                            action = v.into_owned();
+                        } else if k == "path" {
+                            batch_paths.push(v.into_owned());
+                        }
+                    }
+                    if !action.is_empty() && !batch_paths.is_empty() {
+                        mac_native::push_service_action(
+                            app_handle,
+                            mac_native::ServiceAction { action, paths: batch_paths },
+                        );
+                    }
+                    continue;
+                }
+                #[cfg(target_os = "ios")]
+                if url.scheme() == "file" {
+                    paths.push(url.to_string());
+                }
+                #[cfg(target_os = "macos")]
+                if let Ok(path) = url.to_file_path() {
+                    paths.push(path.to_string_lossy().into_owned());
+                }
+            }
             if !paths.is_empty() {
                 if let Some(state) = app_handle.try_state::<PendingOpenFiles>() {
                     let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());

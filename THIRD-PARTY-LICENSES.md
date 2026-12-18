@@ -4,6 +4,8 @@ OpenDocs incorporates the following open-source libraries under permissive licen
 
 | Package | Version | License |
 | --- | --- | --- |
+| `tesseract.js-core` | 6.1.2 | Apache-2.0 |
+| `@tesseract.js-data/kor`, `@tesseract.js-data/eng` | 1.0.0 | MIT (packages), Apache-2.0 (trained data) |
 | `@codemirror/lang-css` | 6.3.1 | MIT |
 | `@codemirror/lang-html` | 6.4.12 | MIT |
 | `@codemirror/lang-javascript` | 6.2.5 | MIT |

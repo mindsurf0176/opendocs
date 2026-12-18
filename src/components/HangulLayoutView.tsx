@@ -1,9 +1,13 @@
-import { DeferredLayoutPage } from './LayoutViewShell';
+import { listenJump } from '../platform/documentJump';
+import { loadDocViewState, saveDocViewState } from '../platform/docViewState';
+import { t } from '../i18n';
+import { DeferredLayoutPage, LayoutPageNumber, useRendererActive } from './LayoutViewShell';
 import { useDocumentFonts } from '../hooks/useDocumentFonts';
+import { useFontPreviewVersion } from '../platform/fontComparison';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { OriginalInputTools } from './OriginalInputTools';
-import { letterEdges, measuredPaintEdges, nearestLetterEdge, paintedLineMetrics } from './originalInputMetrics';
+import { readLayoutText, layoutTextOffset, letterEdges, measuredPaintEdges, nearestLetterEdge, paintedLineMetrics } from './originalInputMetrics';
 import type { Editor } from '@tiptap/react';
 import { DOMSerializer } from '@tiptap/pm/model';
 import { TextSelection } from '@tiptap/pm/state';
@@ -14,6 +18,8 @@ import { layoutHit, layoutPoint } from '../platform/layoutHit';
 import type { PrintTextRun } from '../platform/officeLayout';
 import { useElementSize } from '../hooks/useElementSize';
 import { usePinchZoom } from '../hooks/usePinchZoom';
+import { layoutZoomPoint } from './layoutZoom';
+import { FontSuggestions } from './DocumentFonts';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -29,6 +35,8 @@ import {
 } from '../platform/rhwpRenderer';
 
 interface HangulLayoutViewProps {
+  docId?: string;
+  resumeEnabled?: boolean;
   bytes: Uint8Array;
   format: 'hwp' | 'hwpx';
   isEditedPreview: boolean;
@@ -46,6 +54,8 @@ const MIN_SCALE = 0.4;
 const MAX_SCALE = 2.0;
 
 export function HangulLayoutView({
+  docId,
+  resumeEnabled = true,
   bytes,
   format,
   isEditedPreview,
@@ -58,7 +68,15 @@ export function HangulLayoutView({
   formMode,
 }: HangulLayoutViewProps) {
   const fonts = useDocumentFonts();
+  const fontPreviewVersion = useFontPreviewVersion();
+  const savedState = useMemo(() => (docId && resumeEnabled ? loadDocViewState(docId) : undefined), [docId, resumeEnabled]);
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const active = useRendererActive(scrollerRef);
+  const resumeScroll = useRef<{ left: number; top: number } | null>(
+    savedState && savedState.scrollTop !== undefined
+      ? { left: savedState.scrollLeft ?? 0, top: savedState.scrollTop }
+      : null,
+  );
   const contentRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const onPagesTextReadyRef = useRef(onPagesTextReady);
@@ -69,16 +87,38 @@ export function HangulLayoutView({
     height: 0,
   });
   const containerWidth = measuredWidth || (typeof window !== 'undefined' ? window.innerWidth : 900);
-  const [zoomMode, setZoomMode] = useState<'fit' | number>('fit');
+  const [zoomMode, setZoomMode] = useState<'fit' | number>(() => {
+    const z = savedState?.zoom;
+    return z === 'fit' || (typeof z === 'number' && z >= MIN_SCALE && z <= MAX_SCALE) ? z : 'fit';
+  });
   const [pages, setPages] = useState<HangulRenderedPage[]>([]);
   const [session, setSession] = useState<HangulSession>();
-  const addressed = !!native;
   const [totalPages, setTotalPages] = useState(0);
   const [engineVersion, setEngineVersion] = useState('');
   const [missingFonts, setMissingFonts] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [currentPage, setCurrentPage] = useState(0);
+  const [currentPage, setCurrentPage] = useState(() =>
+    savedState?.page !== undefined && Number.isInteger(savedState.page) && savedState.page >= 0 ? savedState.page : 0,
+  );
+  useEffect(() => {
+    if (!docId || !resumeEnabled) return;
+    saveDocViewState(docId, { zoom: zoomMode, page: currentPage });
+  }, [docId, resumeEnabled, zoomMode, currentPage]);
+  useEffect(() => {
+    if (!docId || !resumeEnabled) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    let timer: number | undefined;
+    const onScroll = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        saveDocViewState(docId, { scrollTop: Math.round(el.scrollTop), scrollLeft: Math.round(el.scrollLeft) });
+      }, 150);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => { window.clearTimeout(timer); el.removeEventListener('scroll', onScroll); };
+  }, [docId, resumeEnabled]);
 
   // Keep SVG and its hit-test session together until the replacement is ready.
   // Mounting just the first chunk again would drop a focused editor on later pages.
@@ -89,9 +129,19 @@ export function HangulLayoutView({
   }, []);
 
   useEffect(() => {
+    if (!active) {
+      const el = scrollerRef.current;
+      if (el && !resumeScroll.current) resumeScroll.current = { left: el.scrollLeft, top: el.scrollTop };
+      paintedController.current?.abort();
+      paintedController.current = null;
+      setSession(undefined);
+      setPages([]);
+      setLoading(true);
+      return;
+    }
     const controller = new AbortController();
     const replacing = !!paintedController.current;
-    let complete = false;
+    let cancelled = false;
     let nextSession: HangulSession | undefined;
     const publish = (chunk: HangulRenderedPage[]) => {
       if (paintedController.current !== controller) {
@@ -107,39 +157,94 @@ export function HangulLayoutView({
 
     void renderHangulBytesProgressive(bytes, {
       signal: controller.signal,
-      onSession: addressed ? (value) => { nextSession = value; } : undefined,
-      onLikelyMissingFonts: (fonts) => { if (!controller.signal.aborted) setMissingFonts(fonts); },
+      deferSvg: true,
+      onSession: (value) => { nextSession = value; },
+      onLikelyMissingFonts: (fonts) => { if (!cancelled && !controller.signal.aborted) setMissingFonts(fonts); },
       onMetadata: (count, ver) => {
-        if (controller.signal.aborted) return;
+        if (cancelled || controller.signal.aborted) return;
         setTotalPages(count);
         setEngineVersion(ver);
       },
       onPagesChunk: (chunk, count) => {
-        if (controller.signal.aborted) return;
+        if (cancelled || controller.signal.aborted) return;
         if (!replacing) publish(chunk);
         setTotalPages(count);
       },
     })
       .then((res) => {
-        if (controller.signal.aborted) return;
-        complete = true;
+        if (cancelled || controller.signal.aborted) return;
         publish(res.pages);
         setTotalPages(res.pageCount);
         setEngineVersion(res.version);
         setLoading(false);
       })
       .catch((err) => {
-        if (controller.signal.aborted) return;
+        if (cancelled || controller.signal.aborted) return;
         paintedController.current?.abort();
         paintedController.current = null;
-        setError((err as Error).message || '한글 원본 양식을 렌더링할 수 없습니다.');
+        setPages([]);
+        setSession(undefined);
+        setError((err as Error).message || t('한글 원본 양식을 렌더링할 수 없습니다.', "Could not render the original Hangul layout."));
         setLoading(false);
       });
 
     return () => {
-      if (paintedController.current !== controller || !complete) controller.abort();
+      cancelled = true;
+      // A partially indexed document may still own the visible pages during replacement.
+      if (paintedController.current !== controller) controller.abort();
     };
-  }, [bytes, addressed, fonts]);
+  }, [active, bytes, fonts, fontPreviewVersion]);
+
+  const initialPageScrolled = useRef(false);
+  useLayoutEffect(() => {
+    if (!loading && resumeScroll.current && scrollerRef.current) {
+      scrollerRef.current.scrollTo(resumeScroll.current);
+      resumeScroll.current = null;
+      initialPageScrolled.current = true;
+    } else if (!loading && !initialPageScrolled.current && currentPage > 0) {
+      initialPageScrolled.current = true;
+      pageRefs.current.get(currentPage)?.scrollIntoView?.({ block: 'start' });
+    }
+  }, [loading, currentPage]);
+
+  // Page boxes remain mounted even when their SVG is deferred.
+  const pageAtCenter = () => {
+    const el = scrollerRef.current;
+    if (!el) return 0;
+    if (el.scrollTop <= 0) return 0;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 1) return Math.max(0, pages.length - 1);
+    const center = el.getBoundingClientRect().top + el.clientHeight / 2;
+    let low = 0, high = pages.length - 1;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const box = pageRefs.current.get(mid)?.getBoundingClientRect();
+      if (!box || box.bottom >= center) high = mid;
+      else low = mid + 1;
+    }
+    return low;
+  };
+  const anchor = useRef<{ page: HTMLElement; x: number; y: number; cx: number; cy: number } | null>(null);
+  const toolbarZoom = (mode: typeof zoomMode) => {
+    if (mode === zoomMode) return;
+    const el = scrollerRef.current;
+    const editing = document.activeElement?.closest<HTMLElement>('[data-testid="hangul-layout-page"]');
+    const page = editing && el?.contains(editing) ? editing : pageRefs.current.get(pageAtCenter());
+    if (el && page) {
+      const view = el.getBoundingClientRect(), rect = page.getBoundingClientRect();
+      const { cx, cy } = layoutZoomPoint(el, page, view, rect);
+      if (rect.width && rect.height) anchor.current = { page, cx: cx - view.left, cy: cy - view.top,
+        x: (cx - rect.left) / rect.width, y: (cy - rect.top) / rect.height };
+    }
+    setZoomMode(mode);
+  };
+  useLayoutEffect(() => {
+    const point = anchor.current, el = scrollerRef.current;
+    anchor.current = null;
+    if (!point || !el || !point.page.isConnected) return;
+    const view = el.getBoundingClientRect(), rect = point.page.getBoundingClientRect();
+    el.scrollLeft += rect.left + point.x * rect.width - view.left - point.cx;
+    el.scrollTop += rect.top + point.y * rect.height - view.top - point.cy;
+  }, [zoomMode]);
 
   const computePageScale = useCallback(
     (pageWidth: number): number => {
@@ -157,6 +262,15 @@ export function HangulLayoutView({
     () => computePageScale(pages[0]?.width ?? DEFAULT_PAGE_WIDTH),
     [computePageScale, pages],
   );
+  const precedingTexts = useMemo(() => {
+    const prefixes: string[] = [];
+    let acc = '';
+    for (let i = 0; i < pages.length; i++) {
+      prefixes.push(acc);
+      acc += pages[i].plainText;
+    }
+    return prefixes;
+  }, [pages]);
 
   usePinchZoom({
     scrollerRef,
@@ -167,11 +281,39 @@ export function HangulLayoutView({
     onCommitZoom: (next) => setZoomMode(next),
   });
 
+  useEffect(() => listenJump(({ page, sourceId }) => {
+    let index = page ? page - 1 : undefined;
+    const key = sourceId && native?.paragraphs.find(p => p.id === sourceId)?.layoutKey;
+    if (session && key) {
+      const [sectionIndex, paragraphIndex, ...steps] = key.split('/').map(Number);
+      if (steps.length % 3 === 0) {
+        const cellPath = [];
+        for (let i = 0; i < steps.length; i += 3)
+          cellPath.push({ controlIndex: steps[i], cellIndex: steps[i+1], cellParaIndex: steps[i+2] });
+        const rect = session.cursorRect({ sectionIndex, paragraphIndex, cellPath, charOffset: 0 });
+        if (rect) index = rect.pageIndex;
+      }
+    }
+    if (index === undefined || !pageRefs.current.has(index)) return;
+    setCurrentPage(index);
+    pageRefs.current.get(index)?.scrollIntoView({ block: 'start' });
+  }), [native, session]);
+
+  const pendingPage = useRef<number | null>(null);
   const jumpToPage = useCallback((idx: number) => {
     const clamped = Math.max(0, idx);
+    const target = pageRefs.current.get(clamped);
+    pendingPage.current = target ? null : clamped;
+    if (!target) return;
     setCurrentPage(clamped);
-    pageRefs.current.get(clamped)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    target.scrollIntoView({ block: 'start' });
   }, []);
+  useLayoutEffect(() => {
+    const index = pendingPage.current;
+    if (index === null) return;
+    if (index < pages.length) jumpToPage(index);
+    else if (!loading) pendingPage.current = null;
+  }, [jumpToPage, pages.length, loading]);
 
   useEffect(() => {
     if (activeMatchPageIndex === null) return;
@@ -183,7 +325,7 @@ export function HangulLayoutView({
 
   const adjustZoom = (delta: number) => {
     const next = Math.max(MIN_SCALE, Math.min(MAX_SCALE, Math.round((primaryScale + delta) * 100) / 100));
-    setZoomMode(next);
+    toolbarZoom(next);
   };
 
   const displayTotal = Math.max(totalPages, pages.length);
@@ -192,7 +334,7 @@ export function HangulLayoutView({
   return (
     <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden bg-[var(--canvas)]">
       {/* Compact Viewer Status & Zoom Bar */}
-      <div className="editor-subbar flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface-muted)] overflow-x-auto shrink-0 text-xs">
+      <div className="editor-subbar rich-tools flex items-center justify-between gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 border-b border-[var(--border)] bg-[var(--surface-muted)] overflow-x-auto shrink-0 text-xs">
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span
             data-testid="hangul-engine-badge"
@@ -202,7 +344,7 @@ export function HangulLayoutView({
                 : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)]'
             }`}
           >
-            <span>{isEditedPreview ? '편집 미리보기' : '원본 양식'}</span>
+            <span>{isEditedPreview ? t('편집 미리보기', "Edit preview") : t('원본 양식', "Original layout")}</span>
             {!isEditedPreview && <span className="hidden sm:inline">({format.toUpperCase()})</span>}
             {engineVersion && <span className="hidden sm:inline">· rhwp {engineVersion}</span>}
           </span>
@@ -215,23 +357,25 @@ export function HangulLayoutView({
                   onClick={() => jumpToPage(Math.max(0, currentPage - 1))}
                   disabled={currentPage <= 0}
                   className="toolbar-icon-btn w-6 h-6 disabled:opacity-35"
-                  aria-label="이전 쪽"
-                  title="이전 쪽"
+                  aria-label={t("이전 쪽", "Previous page")}
+                  title={t("이전 쪽", "Previous page")}
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
               )}
+              <LayoutPageNumber index={currentPage} count={displayTotal} onJump={jumpToPage}>
               <span data-testid="hangul-page-indicator" className="px-1 font-medium text-[var(--text-primary)]">
-                {Math.min(currentPage + 1, displayTotal)} / {displayTotal}쪽
+                {Math.min(currentPage + 1, displayTotal)} / {displayTotal}{t("쪽", " pages")}
               </span>
+              </LayoutPageNumber>
               {displayTotal > 1 && (
                 <button
                   type="button"
-                  onClick={() => jumpToPage(Math.min(pages.length - 1, currentPage + 1))}
-                  disabled={currentPage >= pages.length - 1}
+                  onClick={() => jumpToPage(Math.min(displayTotal - 1, currentPage + 1))}
+                  disabled={currentPage >= displayTotal - 1}
                   className="toolbar-icon-btn w-6 h-6 disabled:opacity-35"
-                  aria-label="다음 쪽"
-                  title="다음 쪽"
+                  aria-label={t("다음 쪽", "Next page")}
+                  title={t("다음 쪽", "Next page")}
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
@@ -243,19 +387,19 @@ export function HangulLayoutView({
             <span className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
               <Loader2 className="w-3 h-3 animate-spin" />
               <span>
-                {pages.length}/{displayTotal}쪽
+                {pages.length}/{displayTotal}{t("쪽", " pages")}
               </span>
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0" onMouseDown={event => event.preventDefault()}>
           <button
             type="button"
             onClick={() => adjustZoom(-0.15)}
             className="toolbar-icon-btn w-7 h-7"
-            title="축소"
-            aria-label="축소"
+            title={t("축소", "Zoom out")}
+            aria-label={t("축소", "Zoom out")}
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
@@ -266,30 +410,31 @@ export function HangulLayoutView({
             type="button"
             onClick={() => adjustZoom(0.15)}
             className="toolbar-icon-btn w-7 h-7"
-            title="확대"
-            aria-label="확대"
+            title={t("확대", "Zoom in")}
+            aria-label={t("확대", "Zoom in")}
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
-            onClick={() => setZoomMode('fit')}
+            onClick={() => toolbarZoom('fit')}
             className={`toolbar-btn h-7 px-2 text-[11px] ${zoomMode === 'fit' ? 'active' : ''}`}
-            aria-label="화면에 맞추기"
-            title="화면에 맞추기"
+            aria-label={t("화면에 맞추기", "Fit to screen")}
+            title={t("화면에 맞추기", "Fit to screen")}
           >
-            맞춤
+            {t("맞춤", "Fit")}
           </button>
         </div>
       </div>
 
       {missingFonts.length > 0 && !error && (
-        <details className="shrink-0 border-b border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text-secondary)]" data-testid="hangul-font-notice">
-          <summary className="cursor-pointer">원본 글꼴 {missingFonts.length}개를 찾지 못했습니다</summary>
-          <p className="mt-1 break-words">{missingFonts.slice(0, 8).join(', ')}{missingFonts.length > 8 ? ' 외' : ''}</p>
-          <p className="mt-1">대체 글꼴 때문에 줄바꿈이 달라질 수 있습니다.</p>
+        <details className="shrink-0 max-h-[30%] overflow-y-auto border-b border-[var(--border)] px-3 py-1.5 text-xs text-[var(--text-secondary)]" data-testid="hangul-font-notice">
+          <summary className="cursor-pointer">{t(`원본 글꼴 ${missingFonts.length}개를 찾지 못했습니다`, `Missing fonts: ${missingFonts.length}`)}</summary>
+          <p className="mt-1 break-words">{missingFonts.slice(0, 8).join(', ')}{missingFonts.length > 8 ? t(' 외', " and others") : ''}</p>
+          <FontSuggestions missing={missingFonts} />
+          <p className="mt-1">{t("대체 글꼴 때문에 줄바꿈이 달라질 수 있습니다.", "Substituting fonts may change line breaks.")}</p>
           <button className="toolbar-btn mt-1" type="button" onClick={() => window.dispatchEvent(new Event('opendocs:fonts'))}>
-            원본 글꼴 추가
+            {t("원본 글꼴 추가", "Add missing fonts")}
           </button>
         </details>
       )}
@@ -297,6 +442,9 @@ export function HangulLayoutView({
       {/* Scrollable Rendered Pages */}
       <div
         ref={scrollerRef}
+        onScroll={() => {
+          if (pages.length && !resumeScroll.current) setCurrentPage(pageAtCenter());
+        }}
         data-layout-scroller
         style={{ touchAction: 'pan-x pan-y' }}
         className="flex-1 min-h-0 overflow-auto px-3 py-4 sm:px-6 sm:py-6"
@@ -311,7 +459,7 @@ export function HangulLayoutView({
             <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
             <div className="space-y-1">
               <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                원본 양식 렌더링에 실패했습니다
+                {t("원본 양식 렌더링에 실패했습니다", "Could not render the original layout")}
               </h3>
               <p className="text-xs text-[var(--text-secondary)] break-words">{error}</p>
             </div>
@@ -321,7 +469,7 @@ export function HangulLayoutView({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90"
             >
               <Edit3 className="w-3.5 h-3.5" />
-              <span>텍스트 편집 모드로 열기</span>
+              <span>{t("텍스트 편집 모드로 열기", "Open in text editing mode")}</span>
             </button>
           </div>
         ) : loading && pages.length === 0 ? (
@@ -330,11 +478,11 @@ export function HangulLayoutView({
             className="my-auto flex flex-col items-center gap-2.5 text-xs text-[var(--text-secondary)] py-12"
           >
             <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)]" />
-            <span>한글 원본 양식 렌더링 중…</span>
+            <span>{t("한글 원본 양식 렌더링 중…", "Loading Hangul layout…")}</span>
           </div>
         ) : pages.length === 0 ? (
           <div className="my-auto text-xs text-[var(--text-secondary)] py-12">
-            표시할 페이지가 없습니다.
+            {t("표시할 페이지가 없습니다.", "No pages to show.")}
           </div>
         ) : (
           pages.map((page) => {
@@ -359,14 +507,13 @@ export function HangulLayoutView({
                     ? 'ring-2 ring-[var(--accent)]/35'
                     : 'ring-1 ring-[var(--border)]'
                 }`}
-                aria-label={`${page.pageNumber}페이지`}
+                aria-label={t(`${page.pageNumber}페이지`, `Page ${page.pageNumber}`)}
               >
-                {() => <><div className="hangul-svg-inner" dangerouslySetInnerHTML={{ __html: page.svg }} />
-                {editor && <HangulLivePage editor={editor} svg={page.svg} width={page.width} height={page.height}
+                {() => <HangulPaint page={page}>{svg => editor && <HangulLivePage editor={editor} svg={svg} width={page.width} height={page.height}
                   pageIndex={page.pageIndex} session={session} native={native} formMode={formMode}
                   scale={scale} ignoredTexts={ignoredTexts}
-                  precedingText={native ? '' : pages.slice(0, page.pageIndex).map((p) => p.plainText).join('')} />}
-                </>}
+                  precedingText={native ? '' : (precedingTexts[page.pageIndex] ?? '')} />}
+                </HangulPaint>}
               </DeferredLayoutPage>
             );
           })
@@ -473,7 +620,7 @@ export function paintedOffset(run: MappedLayoutRun, x: number): number {
         if (distance < nearest && edges.has(pos)) { nearest = distance; offset = pos; }
       }
     }
-    return run.from + offset;
+    if (Number.isFinite(nearest)) return run.from + offset;
   }
   const measured = measuredPaintEdges(run);
   if (measured) {
@@ -590,31 +737,14 @@ export function replaceLayoutText(editor: Editor, pos: number, before: string, a
   editor.view.dispatch(tr);
 }
 
-export function readLayoutText(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
-  if (node.nodeName === 'BR') return '\n';
-  if (/^(DIV|P)$/.test(node.nodeName) && node.childNodes.length === 1 && node.firstChild?.nodeName === 'BR') return '';
-  // Mobile WebKit uses DIV/P wrappers for insertParagraph. Soft line wrappers
-  // are spans, so these breaks describe actual user input only.
-  return Array.from(node.childNodes).map((child, index) => {
-    const block = /^(DIV|P)$/.test(child.nodeName);
-    const previous = node.childNodes[index - 1];
-    const separator = index > 0 && (block || /^(DIV|P)$/.test(previous.nodeName)) ? '\n' : '';
-    return separator + readLayoutText(child);
-  }).join('');
-}
+export { readLayoutText } from './originalInputMetrics';
 
 function selectionOffsets(element: HTMLElement): { anchor: number; head: number } | null {
   const selection = window.getSelection();
   if (!selection?.anchorNode || !selection.focusNode || !element.contains(selection.anchorNode) ||
       !element.contains(selection.focusNode)) return null;
-  const offset = (node: Node, end: number) => {
-    const range = document.createRange();
-    range.selectNodeContents(element);
-    range.setEnd(node, end);
-    return readLayoutText(range.cloneContents()).length;
-  };
-  return { anchor: offset(selection.anchorNode, selection.anchorOffset), head: offset(selection.focusNode, selection.focusOffset) };
+  const head = layoutTextOffset(element, selection.focusNode, selection.focusOffset);
+  return { anchor: selection.isCollapsed ? head : layoutTextOffset(element, selection.anchorNode, selection.anchorOffset), head };
 }
 
 function restoreOffsets(element: HTMLElement, anchor: number, head: number) {
@@ -649,8 +779,8 @@ function revealCaret(input: HTMLElement) {
   const scroller = input.closest<HTMLElement>('[data-layout-scroller]');
   const selection = window.getSelection();
   if (!scroller || !selection?.isCollapsed || !selection.rangeCount || !input.contains(selection.focusNode)) return;
-  const caret = selection.getRangeAt(0).getBoundingClientRect();
-  const rect = caret.height > 0 ? caret : input.getBoundingClientRect();
+  const caret = selection.getRangeAt(0).getBoundingClientRect?.();
+  const rect = caret && caret.height > 0 ? caret : input.getBoundingClientRect();
   const view = scroller.getBoundingClientRect();
   if (rect.left < view.left) scroller.scrollLeft += rect.left - view.left - 12;
   else if (rect.left > view.right) scroller.scrollLeft += rect.left - view.right + 12;
@@ -661,9 +791,9 @@ function revealCaret(input: HTMLElement) {
 /** Native contenteditable supplies IME, caret, selection and wrapping over the painted paragraph.
  * Every input enters the real TipTap history immediately; only the expensive page rendering is debounced.
  */
-export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignoredTexts, native, formMode, session, pageIndex = 0 }: {
+export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignoredTexts, native, formMode, session, pageIndex = 0, displayScale = 1 }: {
   editor: Editor; runs: readonly LayoutPaintRun[]; width: number; precedingText?: string; ignoredTexts?: readonly string[];
-  native?: NativeRich; formMode?: boolean; session?: HangulSession; pageIndex?: number;
+  native?: NativeRich; formMode?: boolean; session?: HangulSession; pageIndex?: number; displayScale?: number;
 }) {
   const [, refresh] = useState(0);
   // A saved split can acquire a permanent source ID at the very same editor position.
@@ -674,7 +804,7 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
   const composing = useRef(false);
   const localUpdate = useRef(false);
   const press = useRef<{ x: number; y: number; inEditor: boolean } | null>(null);
-  const afterComposition = useRef<(() => void) | null>(null);
+  const activation = useRef(0);
   const caret = useRef<Caret | null>(null);
   const paragraphs = layoutParagraphs(editor);
   let bodyPrefix = precedingText.replace(/\s/gu, '');
@@ -741,7 +871,9 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
       if (!localUpdate.current && !composing.current) refresh((n) => n + 1);
     };
     const focus = () => {
+      const request = ++activation.current;
       requestAnimationFrame(() => {
+        if (request !== activation.current || composing.current || !editor.isFocused) return;
         const input = inputRef.current;
         if (!input || !editor.state.selection.$from.depth) return;
         const pos = editor.state.selection.$from.before();
@@ -763,11 +895,31 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
     const node = editor.state.doc.nodeAt(paragraph.pos);
     const holder = document.createElement('div');
     if (node) holder.append(DOMSerializer.fromSchema(editor.schema).serializeFragment(node.content));
+    // A terminal BR is treated as a placeholder by WebKit and Chromium.
+    // Supply a separate DOM-only placeholder so the next character stays
+    // on the new line, including after a saved/serialized hard break.
+    if (holder.lastChild?.nodeName === 'BR') {
+      const filler = document.createElement('br');
+      filler.dataset.layoutFiller = 'true';
+      holder.append(filler);
+    }
     if (input.innerHTML !== holder.innerHTML) {
       input.innerHTML = holder.innerHTML;
       if (document.activeElement === input && caret.current) restoreOffsets(input, caret.current.anchor, caret.current.head);
     }
   });
+
+  // Geometry changes do not generate selectionchange when the DOM range survives.
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input || document.activeElement !== input) return;
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement !== input) return;
+      revealCaret(input);
+      document.dispatchEvent(new Event('opendocs:input-tools'));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [width, bounds?.y, bounds?.x, active, displayScale]);
 
   const syncSelection = () => {
     const input = inputRef.current;
@@ -779,16 +931,15 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc,
       paragraph.pos + 1 + Math.min(max, offsets.anchor), paragraph.pos + 1 + Math.min(max, offsets.head))));
   };
-  const sync = (inputType?: string) => {
+  const sync = (inputType?: string, snapshot = false) => {
     const input = inputRef.current;
-    if (!input || !paragraph || composing.current) return;
+    if (!input || !paragraph || (composing.current && !snapshot)) return;
     const previous = caret.current;
     caret.current = selectionOffsets(input);
     localUpdate.current = true;
     const node = editor.state.doc.nodeAt(paragraph.pos);
     const before = node?.textBetween(0, node.content.size, '\n', '\n') ?? '';
-    // Chromium and WebKit insert a single filler break after the last character is removed.
-    const after = input.innerHTML === '<br>' ? '' : readLayoutText(input);
+    const after = readLayoutText(input);
     if (formMode && /[\r\n]/.test(after)) {
       localUpdate.current = false;
       refresh((n) => n + 1);
@@ -802,8 +953,10 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
     composing.current = false;
     sync();
   };
-  const finishRef = useRef(finishComposition);
-  finishRef.current = finishComposition;
+  // Saving takes a snapshot. WebKit can keep composing into the same marked
+  // span afterwards, so only blur/compositionend may release native ownership.
+  const snapshotRef = useRef(sync);
+  snapshotRef.current = sync;
   useEffect(() => {
     // Saving can flush layout without moving focus. Commit before the renderer
     // or save handler reads the model, including an unfinished mobile IME.
@@ -811,18 +964,19 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
       // Ordinary input is already committed by onInput. A split triggers this
       // event before React has replaced the old paragraph's DOM with the new
       // one, so copying it back would undo the split and misdirect the caret.
-      if (composing.current && inputRef.current === document.activeElement) finishRef.current();
+      if (composing.current && inputRef.current?.isConnected) snapshotRef.current(undefined, true);
     };
     window.addEventListener('opendocs:flush-layout', finish, true);
     return () => window.removeEventListener('opendocs:flush-layout', finish, true);
   }, []);
   const activateParagraph = (index: number, offset: number) => {
     if (!editor.isEditable) return;
+    ++activation.current;
     if (composing.current) {
-      // Finish the IME transaction on its original node before reusing this DOM.
-      afterComposition.current = () => activateParagraph(index, offset);
+      // Keep the new focus inside the tap gesture. blur synchronously commits
+      // on WebKit even when compositionend is omitted.
       inputRef.current?.blur();
-      return;
+      if (composing.current) finishComposition();
     }
     const current = layoutParagraphs(editor)[index];
     if (!current || current.sourceId !== paragraphs[index].sourceId ||
@@ -831,12 +985,37 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
     flushSync(() => setTarget({ pos: current.pos, id: sourceId(index) }));
     if (inputRef.current) {
       inputRef.current.focus({ preventScroll: true });
-      restoreOffsets(inputRef.current, offset, offset);
-      revealCaret(inputRef.current);
+      const input = inputRef.current;
+      const request = activation.current;
+      restoreOffsets(input, offset, offset);
+      revealCaret(input);
+      // Focus forwarded from a paragraph proxy can reset the DOM selection
+      // when its own focus event unwinds. Keep the native IME untouched.
+      queueMicrotask(() => {
+        if (request !== activation.current || composing.current || document.activeElement !== input) return;
+        const selection = selectionOffsets(input);
+        if (!selection || selection.head !== offset || selection.anchor !== offset) restoreOffsets(input, offset, offset);
+      });
       const pos = current.pos + 1 + offset;
       editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, pos)));
     }
   };
+
+  // Focusing TipTap alone cannot create a live input on a freshly restored
+  // page. Activate the matching painted paragraph in the same user gesture.
+  useLayoutEffect(() => {
+    const resume = (event: Event) => {
+      if (event.defaultPrevented || (event as CustomEvent).detail !== editor || editor.isDestroyed) return;
+      const at = editor.state.selection.$head;
+      if (!at.depth) return;
+      const index = paragraphs.findIndex(p => p.pos === at.before());
+      if (!regions.has(index)) return;
+      event.preventDefault();
+      activateParagraph(index, nearestLetterEdge(paragraphs[index].text, at.parentOffset));
+    };
+    window.addEventListener('opendocs:activate-caret', resume);
+    return () => window.removeEventListener('opendocs:activate-caret', resume);
+  });
 
   const hitAt = (x: number, y: number) => {
     const painted = layoutHit(runs, x, y);
@@ -856,19 +1035,32 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
       const inset = Math.min(0.5, run.width / 2);
       const probeX = run.text ? Math.min(run.x + run.width - inset, Math.max(run.x + inset, x)) : run.x + inset;
       const hit = session.hitTest(pageIndex, probeX, run.y + run.height / 2);
-      if (!hit || sourceKey(hit) !== sourceKey(run.source)) return;
-      if (x > run.x && x < run.x + run.width) offset = hit.charOffset;
+      const matches = hit && sourceKey(hit) === sourceKey(run.source);
+      // Blank lines have no glyph to probe. Require an addressed empty
+      // paragraph and its own insertion point inside the selected cell.
+      if (!matches && (run.text || !run.cell || paragraphs[run.paragraph].text)) return;
+      if (matches && run.text && x > run.x && x < run.x + run.width) offset = hit.charOffset;
       if (offset < run.from || offset > run.to || !validOffset(paragraphs[run.paragraph].text, offset)) return;
-      const cursor = session.cursorRect({ ...hit, charOffset: offset }, pageIndex);
+      const cursor = session.cursorRect({ ...run.source, charOffset: offset }, pageIndex);
       if (cursor?.pageIndex !== pageIndex) return;
+      if (!matches && run.cell && !(cursor.x >= run.cell.x && cursor.x < run.cell.x + run.cell.width &&
+        cursor.y >= run.cell.y && cursor.y < run.cell.y + run.cell.height && !cursor.cellOverflowed)) return;
+      offset = nearestLetterEdge(paragraphs[run.paragraph].text, offset);
+      if (offset < run.from || offset > run.to) return;
     }
     activateParagraph(run.paragraph, offset);
   };
 
   const startPress = (surface: HTMLElement, clientX: number, clientY: number) => {
+    ++activation.current;
     const point = layoutPoint(surface.getBoundingClientRect(), width, clientX, clientY);
     const box = inputRef.current?.getBoundingClientRect();
-    const inEditor = !!box && clientX >= box.left && clientX < box.right && clientY >= box.top && clientY < box.bottom;
+    // A narrow or aligned cell can have an input wider than its painted
+    // text. A neighbouring cell still owns touches outside this cell.
+    const clip = activeRun?.cell;
+    const inCell = !clip || (point.x >= clip.x && point.x < clip.x + clip.width &&
+      point.y >= clip.y && point.y < clip.y + clip.height);
+    const inEditor = inCell && !!box && clientX >= box.left && clientX < box.right && clientY >= box.top && clientY < box.bottom;
     press.current = { ...point, inEditor };
   };
 
@@ -905,7 +1097,7 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
       activatePoint(point.x, point.y);
     }}>
     {Array.from(regions.entries()).sort(([a], [b]) => a - b).map(([index, box]) => <div key={paragraphs[index].pos}
-      role="textbox" aria-label={`문단 ${index + 1} 편집`} tabIndex={editor.isEditable ? 0 : -1}
+      role="textbox" aria-label={t(`문단 ${index + 1} 편집`, `Edit paragraph ${index + 1}`)} tabIndex={editor.isEditable ? 0 : -1}
       data-source-id={sourceId(index)} data-layout-input-target="true" data-layout-pos={paragraphs[index].pos}
       style={{ position: 'absolute', left: box.x, top: box.y, width: Math.max(1, box.right - box.x),
         height: Math.max(1, box.bottom - box.y), cursor: 'text' }}
@@ -913,13 +1105,14 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
         if (!press.current) activateParagraph(index, paragraphs[index].text.length);
       }} />)}
     {paragraph && bounds && <div ref={inputRef} contentEditable suppressContentEditableWarning
-      role="textbox" aria-label="원본 문단 편집" aria-multiline={!formMode} data-testid="layout-live-editor"
+      role="textbox" aria-label={t("원본 문단 편집", "Edit original paragraph")} aria-multiline={!formMode} data-testid="layout-live-editor"
       style={{ position: 'absolute', left: editX, top: bounds.y,
         width: Math.max(12, editWidth),
         minHeight: bounds.bottom - bounds.y, fontSize: activeRun?.fontSize || Math.max(8, bounds.height),
         lineHeight: `${lineMetrics.lineHeight || bounds.height}px`, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
         letterSpacing: tracking === undefined ? undefined : `${tracking}px`,
         background: 'white', outline: '1px solid #2563eb', pointerEvents: 'auto', zIndex: 2,
+        fontWeight: activeRun?.fontWeight, fontStyle: activeRun?.fontStyle,
         fontFamily: activeRun?.fontFamily || 'inherit', color: activeRun?.color ?? 'black', textAlign }}
       onInput={(event) => sync((event.nativeEvent as InputEvent).inputType)} onMouseUp={syncSelection} onKeyUp={syncSelection}
       onFocus={() => {
@@ -928,19 +1121,14 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
       }}
       onCompositionStart={() => { composing.current = true; }}
       onCompositionEnd={() => {
-        finishComposition();
-        const next = afterComposition.current;
-        afterComposition.current = null;
-        next?.();
+        if (composing.current) finishComposition();
       }}
       onBlur={() => {
         // iOS can omit compositionend on keyboard dismissal. The final DOM is
         // still available here; never drop it or reuse it for the next field.
-        finishComposition();
+        ++activation.current;
+        if (composing.current) finishComposition();
         setInputFocused(false);
-        const next = afterComposition.current;
-        afterComposition.current = null;
-        if (next) queueMicrotask(next);
         window.dispatchEvent(new Event('opendocs:flush-layout'));
       }}
       onPaste={(event) => {
@@ -953,7 +1141,9 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
       onKeyDown={(event) => {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
           // App's window shortcut must receive the newly committed document.
-          flushSync(finishComposition);
+          flushSync(() => sync(undefined, true));
+          window.dispatchEvent(new Event('opendocs:flush-layout'));
+          return;
         }
         if (composing.current || event.nativeEvent.isComposing) return;
         sync();
@@ -979,9 +1169,8 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
           syncSelection();
           return;
         }
-        if (mod && ['z', 'y', 'b', 'i', 'u', 's'].includes(event.key.toLowerCase())) {
+        if (mod && ['z', 'y', 'b', 'i', 'u'].includes(event.key.toLowerCase())) {
           const key = event.key.toLowerCase();
-          if (key === 's') { window.dispatchEvent(new Event('opendocs:flush-layout')); return; }
           event.preventDefault();
           if (key === 'z') { if (event.shiftKey) editor.commands.redo(); else editor.commands.undo(); }
           if (key === 'y') editor.commands.redo();
@@ -990,14 +1179,16 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
           if (key === 'u') editor.commands.toggleUnderline();
           refresh((n) => n + 1);
         }
-        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && editor.state.selection.empty) {
+        if (!mod && !event.altKey && !event.shiftKey && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && editor.state.selection.empty) {
           const backward = event.key === 'ArrowLeft' || event.key === 'ArrowUp';
           const offset = caret.current?.head ?? 0;
           if ((backward && offset === 0) || (!backward && offset === paragraph.text.length)) {
-            const next = paragraphs[paragraphIndex + (backward ? -1 : 1)];
-            if (next && regions.has(paragraphIndex + (backward ? -1 : 1))) {
+            const step = backward ? -1 : 1;
+            for (let i = paragraphIndex + step; i >= 0 && i < paragraphs.length; i += step) {
+              if (!regions.has(i)) continue;
               event.preventDefault();
-              activateParagraph(paragraphIndex + (backward ? -1 : 1), backward ? next.text.length : 0);
+              activateParagraph(i, backward ? paragraphs[i].text.length : 0);
+              break;
             }
           }
         }
@@ -1010,7 +1201,7 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
           if (editor.state.doc.eq(before)) return;
           const next = editor.state.selection.$from;
           const pos = next.before();
-          if (lastRegion.current.region) {
+          if (pos !== paragraph.pos && lastRegion.current.region) {
             const box = lastRegion.current.region;
             lastRegion.current = {...lastRegion.current,pos,region:{...box,y:box.bottom,bottom:box.bottom+box.height}};
           }
@@ -1030,8 +1221,21 @@ export function LiveLayoutLayer({ editor, runs, width, precedingText = '', ignor
         }
       }} />}
     {inputFocused && inputRef.current && paragraph && <OriginalInputTools input={inputRef.current} pos={paragraph.pos}
-      finish={() => { finishComposition(); inputRef.current?.blur(); }} />}
+      finish={() => inputRef.current?.blur()} />}
   </div>;
+}
+
+// The mounted page owns its SVG, including embedded images. Zoom and search
+// reuse it. Unmount drops it without discarding page geometry or search text.
+function HangulPaint({ page, children }: {
+  page: HangulRenderedPage; children: (svg: string) => React.ReactNode;
+}) {
+  const svg = useMemo(() => {
+    try { return page.renderSvg?.() ?? page.svg; }
+    catch { return ''; }
+  }, [page]);
+  if (!svg) return <div role="alert">{t(`${page.pageNumber}쪽을 표시할 수 없습니다.`, `Could not display page ${page.pageNumber}.`)}</div>;
+  return <><div className="hangul-svg-inner" dangerouslySetInnerHTML={{ __html: svg }} />{children(svg)}</>;
 }
 
 function HangulLivePage({ editor, svg, width, height, scale, precedingText, ignoredTexts, session, native, formMode, pageIndex }: {
@@ -1052,13 +1256,14 @@ function HangulLivePage({ editor, svg, width, height, scale, precedingText, igno
       const matrix = (text as SVGGraphicsElement).getScreenCTM();
       const fontScale = matrix ? Math.hypot(matrix.a, matrix.b) / scale : 1;
       return { fontFamily: computed.fontFamily, fontSize: parseFloat(computed.fontSize) * fontScale,
+        fontWeight: computed.fontWeight, fontStyle: computed.fontStyle,
         color: computed.fill, text: text.textContent ?? '', x: (box.left - pageRect.left) / scale,
         y: (box.top - pageRect.top) / scale, width: box.width / scale, height: box.height / scale };
     }));
   }, [svg, scale, addressed]);
   return <div ref={host} style={{ position: 'absolute', inset: 0, transform: `scale(${scale})`, transformOrigin: 'top left', width, height }}>
     <LiveLayoutLayer editor={editor} runs={native ? session?.pageRuns(pageIndex) ?? [] : runs}
-      width={width} precedingText={precedingText} ignoredTexts={ignoredTexts}
+      width={width} displayScale={scale} precedingText={precedingText} ignoredTexts={ignoredTexts}
       session={session} native={native} formMode={formMode} pageIndex={pageIndex} />
   </div>;
 }

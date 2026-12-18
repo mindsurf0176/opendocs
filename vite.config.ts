@@ -11,6 +11,12 @@ export default defineConfig({
       name: 'opendocs-print-notices',
       apply: 'build',
       generateBundle() {
+        this.emitFile({
+          type: 'asset',
+          fileName: 'licenses/tesseract.txt',
+          source: 'Tesseract.js Core and trained language data (kor, eng)\n' +
+            readFileSync(new URL('./LICENSE', import.meta.resolve('tesseract.js-core')), 'utf8'),
+        });
         // PDF.js looks up individual character maps and font programs by
         // filename. Ship those exact names, including the upstream notices.
         const pdfPackage = import.meta.resolve('pdfjs-dist/package.json');
@@ -63,20 +69,7 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    rollupOptions: {
-      output: {
-        manualChunks: {
-          'editor-tiptap': [
-            '@tiptap/react',
-            '@tiptap/starter-kit',
-            '@tiptap/extension-table',
-            '@tiptap/extension-image',
-          ],
-          'editor-code': ['@uiw/react-codemirror', '@codemirror/view'],
-          'engine-pdf': ['pdf-lib', 'pdfjs-dist'],
-          'engine-office': ['jszip', 'docx', 'exceljs', 'pptxgenjs', 'cfb', 'pako'],
-        },
-      },
-    },
+    // Keep the home screen independent of editors. Forcing unrelated vendor
+    // modules into one chunk makes shared helpers preload the whole engine.
   },
 });

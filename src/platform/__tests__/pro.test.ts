@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isIosTauriRuntime } from '../runtime';
 import {
   detectAppPlatform,
   fetchMobileProProduct,
@@ -23,6 +24,7 @@ describe('Open Core mobile Pro entitlement state machine', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     setMobileProUnlockedLocal(false);
     registerMobileBillingAdapter(null);
   });
@@ -34,6 +36,27 @@ describe('Open Core mobile Pro entitlement state machine', () => {
     expect(detectAppPlatform({ tauri: true, userAgent: 'Mozilla/5.0 Linux; Android 15' })).toBe(
       'android',
     );
+  });
+
+  it('uses the native iOS target even when desktop mode reports no touch capabilities', () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    vi.stubGlobal('__OPENDOCS_OS__', 'ios');
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh)', maxTouchPoints: 0 });
+    expect(isIosTauriRuntime()).toBe(true);
+    expect(initMobileBillingBridge({ editionFlag: 'mobile-store' })).toBe(true);
+    expect(resolveEntitlementState({ editionFlag: 'mobile-store' })).toMatchObject({
+      platform: 'ios', edition: 'mobile-free', provider: 'storekit2', isUnlocked: false,
+    });
+    expect(resolveEntitlementState({ editionFlag: 'open-source' }).edition).toBe('open-source');
+  });
+
+  it('identifies a multi-touch iPad fallback without switching a Mac or a browser to StoreKit', () => {
+    const ipad = { tauri: true, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)', maxTouchPoints: 5 };
+    expect(detectAppPlatform(ipad)).toBe('ios');
+    expect(detectAppPlatform({ ...ipad, maxTouchPoints: 1 })).toBe('desktop');
+    expect(detectAppPlatform({ ...ipad, nativeOS: 'macos' })).toBe('desktop');
+    expect(detectAppPlatform({ ...ipad, nativeOS: 'android' })).toBe('android');
+    expect(detectAppPlatform({ ...ipad, tauri: false, nativeOS: 'ios' })).toBe('web');
   });
 
   it('keeps open-source desktop and web builds permanently unlocked with ads disabled', () => {

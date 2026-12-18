@@ -1,3 +1,4 @@
+import { requiredXml } from './zipEntry';
 import JSZip from 'jszip';
 import { anchorParagraph, nativeDocument, type ParagraphAnchor } from './nativeRich';
 import {
@@ -108,10 +109,6 @@ export async function parseDocx(bytes: Uint8Array): Promise<RichDocumentModel> {
   const warnings: string[] = [];
   const anchors: ParagraphAnchor[] = [];
   const zip = await JSZip.loadAsync(bytes);
-  const docXmlFile = zip.file('word/document.xml');
-  if (!docXmlFile) {
-    throw new Error('유효한 DOCX 문서가 아닙니다 (word/document.xml 없음).');
-  }
 
   // Load relationships for embedded images, headers, and footers
   const relMap = new Map<string, string>();
@@ -194,18 +191,9 @@ export async function parseDocx(bytes: Uint8Array): Promise<RichDocumentModel> {
     }
   }
 
-  const xmlText = await docXmlFile.async('string');
-  const xmlDoc = new DOMParser().parseFromString(xmlText, 'application/xml');
-  const body = getElementsByLocalName(xmlDoc, 'body')[0];
-  if (!body) {
-    return {
-      html: '<p></p>',
-      headerText: headerText || undefined,
-      footerText: footerText || undefined,
-      warnings: ['본문(w:body)을 찾을 수 없습니다.'],
-      originalFormat: 'docx',
-    };
-  }
+  const xmlDoc = await requiredXml(zip, 'word/document.xml', 'document');
+  const body = getFirstDirectChild(xmlDoc.documentElement, 'body');
+  if (!body) throw Error('DOCX 본문(w:body)이 없습니다. 원본 앱에서 문서를 다시 저장해 주세요.');
 
   const renderRun = (run: Element): string => {
     const rPr = getFirstDirectChild(run, 'rPr');

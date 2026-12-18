@@ -106,7 +106,7 @@ async function renderUnicodeTextPng(
 
 // The UI stores normalized coordinates on the *visible*, rotated page. Draw
 // in that coordinate system, leaving existing streams and page boxes intact.
-function beginAnnotationLayer(page: PDFPage) {
+export function beginAnnotationLayer(page: PDFPage) {
   const crop = page.getCropBox(), media = page.getMediaBox();
   const x = Math.max(crop.x, media.x), y = Math.max(crop.y, media.y);
   const right = Math.min(crop.x + crop.width, media.x + media.width);

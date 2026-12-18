@@ -1,6 +1,6 @@
 {
   "name": "opendocs",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "description": "Offline-first universal document editor, CLI, and MCP server for DOCX, HWPX, HWP, XLSX, PPTX, PDF, Markdown, and code",
   "license": "MIT",
   "private": true,
@@ -67,6 +67,8 @@
     "@tauri-apps/api": "^2.12.5",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-fs": "^2.7.1",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@tesseract.js-data/kor": "1.0.0",
     "@tiptap/extension-color": "^2.11.7",
     "@tiptap/extension-highlight": "^2.11.7",
     "@tiptap/extension-image": "^2.11.7",
@@ -94,7 +96,8 @@
     "pdfjs-dist": "^4.10.38",
     "pptxgenjs": "^4.0.1",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "tesseract.js-core": "6.1.2"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

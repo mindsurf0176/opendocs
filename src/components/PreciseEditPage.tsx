@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Scan, ZoomIn, ZoomOut } from 'lucide-react';
 import { point, region } from '../hooks/useEditRegions';
@@ -55,15 +56,15 @@ export function PreciseEditPage({ page, box, blocked, onPage, onSelect, onDraw }
   return (
     <section className="min-h-0 min-w-0 flex-1 flex flex-col">
       <div className="flex items-center gap-1 px-2 py-1 text-xs border-b border-[var(--border)]">
-        <button className={btn} aria-label="이전 쪽" disabled={blocked || !index} onClick={() => onPage(index - 1)}><ChevronLeft size={16}/></button>
+        <button className={btn} aria-label={t('이전 쪽', 'Previous page')} disabled={blocked || !index} onClick={() => onPage(index - 1)}><ChevronLeft size={16}/></button>
         <span className="tabular-nums">{index + 1} / {count}</span>
-        <button className={btn} aria-label="다음 쪽" disabled={blocked || index + 1 === count} onClick={() => onPage(index + 1)}><ChevronRight size={16}/></button>
-        <button className={btn + ' ml-auto'} aria-label="축소" disabled={zoom <= 1} onClick={() => setZoom(zoom - .5)}><ZoomOut size={15}/></button>
-        <button className="toolbar-btn tabular-nums" aria-label="너비 맞춤" onClick={() => setZoom(1)}>{zoom * 100}%</button>
-        <button className={btn} aria-label="확대" disabled={zoom >= 4} onClick={() => setZoom(zoom + .5)}><ZoomIn size={15}/></button>
+        <button className={btn} aria-label={t('다음 쪽', 'Next page')} disabled={blocked || index + 1 === count} onClick={() => onPage(index + 1)}><ChevronRight size={16}/></button>
+        <button className={btn + ' ml-auto'} aria-label={t('축소', 'Zoom out')} disabled={zoom <= 1} onClick={() => setZoom(zoom - .5)}><ZoomOut size={15}/></button>
+        <button className="toolbar-btn tabular-nums" aria-label={t('너비 맞춤', 'Fit width')} onClick={() => setZoom(1)}>{zoom * 100}%</button>
+        <button className={btn} aria-label={t('확대', 'Zoom in')} disabled={zoom >= 4} onClick={() => setZoom(zoom + .5)}><ZoomIn size={15}/></button>
         <button className={'toolbar-btn gap-1 max-sm:min-h-10 ' + (drawing ? 'active' : '')}
           aria-pressed={drawing} disabled={blocked} onClick={() => { cancel(); setDrawing(!drawing); }}>
-          <Scan size={15}/>{drawing ? '지정 취소' : '범위 지정'}
+          <Scan size={15}/>{drawing ? t('지정 취소', 'Cancel selection') : t('범위 지정', 'Select area')}
         </button>
       </div>
       <div ref={scroller} className="min-h-0 flex-1 overflow-auto bg-[var(--canvas)]">
@@ -73,7 +74,7 @@ export function PreciseEditPage({ page, box, blocked, onPage, onSelect, onDraw }
               className="block w-full select-none" style={{
                 cursor: drawing ? 'crosshair' : hover ? 'text' : 'default',
                 touchAction: drawing ? 'none' : 'pan-x pan-y',
-              }} aria-label={index + 1 + '쪽 인쇄 화면'}
+              }} aria-label={index + 1 + t('쪽 인쇄 화면', ' (print view)')}
               onPointerDown={event => {
                 if (blocked || event.button || !event.isPrimary) return;
                 event.currentTarget.setPointerCapture(event.pointerId);
@@ -106,7 +107,7 @@ export function PreciseEditPage({ page, box, blocked, onPage, onSelect, onDraw }
           </div>
         </div>
       </div>
-      {drawing && <p className="p-2 text-center text-xs" role="status">입력할 칸 안쪽을 드래그하세요. 글자와 테두리 사이에 여백을 남겨 주세요.</p>}
+      {drawing && <p className="p-2 text-center text-xs" role="status">{t('입력할 칸 안쪽을 드래그하세요. 글자와 테두리 사이에 여백을 남겨 주세요.', 'Drag inside the field. Leave space between the text and borders.')}</p>}
     </section>
   );
 }

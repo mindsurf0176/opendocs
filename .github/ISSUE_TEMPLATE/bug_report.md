@@ -5,6 +5,10 @@ title: "[Bug]: "
 labels: bug
 ---
 
+This report will be public. For a suspected security issue, use the
+[private security report](https://github.com/mindsurf0176/opendocs/security/advisories/new).
+Remove personal data, file paths, credentials and document contents from logs and screenshots.
+
 ## Summary
 A concise description of what went wrong.
 

@@ -1,6 +1,65 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const MAX_HISTORY = 60;
+const MIN_HISTORY = 5;
+const MAX_HISTORY_BYTES = 64 * 1024 * 1024;
+
+function collectTypedArrays(value: unknown, seenObjects: WeakSet<object>, target: WeakSet<Uint8Array>, depth = 0): void {
+  if (!value || typeof value !== 'object' || depth > 6) return;
+  if (value instanceof Uint8Array) {
+    target.add(value);
+    return;
+  }
+  if (seenObjects.has(value)) return;
+  seenObjects.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) collectTypedArrays(item, seenObjects, target, depth + 1);
+    return;
+  }
+  for (const key of Object.keys(value)) {
+    collectTypedArrays((value as Record<string, unknown>)[key], seenObjects, target, depth + 1);
+  }
+}
+
+export function estimateSnapshotBytes(
+  value: unknown,
+  sharedBuffers?: WeakSet<Uint8Array>,
+  seen = new WeakSet<object>(),
+  depth = 0,
+): number {
+  if (value == null) return 0;
+  if (typeof value === 'string') return value.length * 2;
+  if (typeof value === 'number' || typeof value === 'boolean') return 8;
+  if (typeof value !== 'object' || depth > 6) return 0;
+  if (value instanceof Uint8Array) {
+    return sharedBuffers?.has(value) ? 0 : value.byteLength;
+  }
+  if (seen.has(value)) return 0;
+  seen.add(value);
+  let total = 32;
+  if (Array.isArray(value)) {
+    for (const item of value) total += estimateSnapshotBytes(item, sharedBuffers, seen, depth + 1);
+    return total;
+  }
+  for (const key of Object.keys(value)) {
+    total += key.length * 2 + estimateSnapshotBytes((value as Record<string, unknown>)[key], sharedBuffers, seen, depth + 1);
+  }
+  return total;
+}
+
+function capHistoryByBytes<T>(entries: T[], anchor: T, maxBytes = MAX_HISTORY_BYTES): T[] {
+  const capped = entries.slice(-MAX_HISTORY);
+  if (capped.length <= MIN_HISTORY) return capped;
+  const shared = new WeakSet<Uint8Array>();
+  collectTypedArrays(anchor, new WeakSet<object>(), shared);
+  const sizes = capped.map((entry) => estimateSnapshotBytes(entry, shared));
+  let total = sizes.reduce((sum, n) => sum + n, 0);
+  let drop = 0;
+  while (total > maxBytes && capped.length - drop > MIN_HISTORY) {
+    total -= sizes[drop++];
+  }
+  return drop > 0 ? capped.slice(drop) : capped;
+}
 
 export interface UndoHistory<T> {
   push: (next: T) => void;
@@ -35,7 +94,7 @@ export function useUndoHistory<T>(
 
   const push = useCallback(
     (next: T) => {
-      pastRef.current = [...pastRef.current.slice(-(MAX_HISTORY - 1)), latestRef.current];
+      pastRef.current = capHistoryByBytes([...pastRef.current, latestRef.current], next);
       futureRef.current = [];
       latestRef.current = next;
       onChange(next);
@@ -48,7 +107,7 @@ export function useUndoHistory<T>(
     if (pastRef.current.length === 0) return;
     const prev = pastRef.current[pastRef.current.length - 1];
     pastRef.current = pastRef.current.slice(0, -1);
-    futureRef.current = [latestRef.current, ...futureRef.current.slice(0, MAX_HISTORY - 1)];
+    futureRef.current = capHistoryByBytes([latestRef.current, ...futureRef.current], prev);
     latestRef.current = prev;
     onChange(prev);
     setTick((n) => n + 1);
@@ -58,7 +117,7 @@ export function useUndoHistory<T>(
     if (futureRef.current.length === 0) return;
     const next = futureRef.current[0];
     futureRef.current = futureRef.current.slice(1);
-    pastRef.current = [...pastRef.current.slice(-(MAX_HISTORY - 1)), latestRef.current];
+    pastRef.current = capHistoryByBytes([...pastRef.current, latestRef.current], next);
     latestRef.current = next;
     onChange(next);
     setTick((n) => n + 1);

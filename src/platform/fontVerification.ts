@@ -1,3 +1,5 @@
+import { suggestMissingFace, type FontSuggestion } from './fontSuggestions';
+import { t } from '../i18n';
 import { activateFont, fontKey, fontProbeTexts, getLocalFonts, verifyLocalFont, type LocalFont } from './localFonts';
 
 export const maxFontReportBytes = 256 * 1024;
@@ -69,27 +71,36 @@ export function parseFontReport(text: string): FontReport {
   return report as FontReport;
 }
 
-export interface FontComparison { name: string; status: 'same' | 'warning'; details: string[] }
+export interface FontComparison { name: string; status: 'same' | 'warning'; details: string[]; suggestion?: FontSuggestion }
 /** The imported report is a user-selected reference, not proof of the original document's font. */
 export function compareFontReports(reference: FontReport, current: FontReport): FontComparison[] {
   return reference.fonts.map(expected => {
-    const name = `${expected.names[0]} · ${expected.weight}${expected.style === 'italic' ? ' 기울임' : ''}`;
+    const name = `${expected.names[0]} · ${expected.weight}${expected.style === 'italic' ? t(' 기울임', ' italic') : ''}`;
     const candidates = current.fonts.filter(actual => actual.weight === expected.weight && actual.style === expected.style &&
       actual.names.some(n => expected.names.some(e => fontKey(e) === fontKey(n))));
     const actual = candidates.find(f => f.sha256 === expected.sha256) ?? candidates[0];
-    if (!actual) return { name, status: 'warning', details: ['이 기기에 같은 이름·굵기·기울임의 글꼴이 없습니다. 대체 글꼴로 표시될 수 있습니다.'] };
+    if (!actual) return { name, status: 'warning', suggestion: suggestMissingFace(expected, current.fonts),
+      details: [t('추가한 글꼴 중 이름·굵기·기울임이 같은 글꼴이 없습니다. 대체 글꼴로 표시될 수 있습니다.',
+        'No added font matches the name, weight and style. A fallback font may be displayed.')] };
     const details: string[] = [];
-    if (actual.sha256 !== expected.sha256) details.push('같은 이름의 다른 파일입니다. SHA-256 지문이 다릅니다.');
-    if (actual.version === null || expected.version === null) details.push('파일에 버전 정보가 없어 버전 비교를 확인할 수 없습니다.');
-    else if (actual.version !== expected.version) details.push(`버전 불일치: 기준 ${expected.version} / 이 기기 ${actual.version}`);
+    if (actual.sha256 !== expected.sha256) details.push(t('같은 이름의 다른 파일입니다. SHA-256 지문이 다릅니다.',
+      'Different files share this name. Their SHA-256 fingerprints differ.'));
+    if (actual.version === null || expected.version === null) details.push(t('파일에 버전 정보가 없어 버전 비교를 확인할 수 없습니다.',
+      'Version information is missing. Versions cannot be compared.'));
+    else if (actual.version !== expected.version) details.push(t(`버전 불일치: 기준 ${expected.version} / 이 기기 ${actual.version}`,
+      `The reference version is ${expected.version}. This device has ${actual.version}.`));
     if (actual.missingGlyphs.length || expected.missingGlyphs.length)
-      details.push('측정 문구의 일부 글자가 파일에 없습니다. 해당 폭에는 대체 글꼴이 포함될 수 있습니다.');
-    if (!actual.widths || !expected.widths) details.push('글자 폭을 측정하지 못해 기기 간 폭을 비교할 수 없습니다.');
+      details.push(t('측정 문구의 일부 글자가 파일에 없습니다. 해당 폭에는 대체 글꼴이 포함될 수 있습니다.',
+      'Some sample glyphs are missing. Widths may include fallback fonts.'));
+    if (!actual.widths || !expected.widths) details.push(t('글자 폭을 측정하지 못해 기기 간 폭을 비교할 수 없습니다.',
+      'Widths could not be measured for comparison.'));
     else {
       const delta = Math.max(...actual.widths.map((width, i) => Math.abs(width - expected.widths![i])));
-      if (delta > 0.05) details.push(`32px 측정 문구 폭이 최대 ${delta.toFixed(3)}px 다릅니다. 줄바꿈을 확인하세요.`);
+      if (delta > 0.05) details.push(t(`32px 측정 문구 폭이 최대 ${delta.toFixed(3)}px 다릅니다. 줄바꿈을 확인하세요.`,
+      `Sample widths at 32 px differ by up to ${delta.toFixed(3)} px. Check line breaks.`));
     }
     return { name, status: details.length ? 'warning' : 'same',
-      details: details.length ? details : ['파일 지문과 측정 문구 폭이 기준과 같습니다 (폭 허용 오차 0.05px). 전체 문서 배치는 별도 확인이 필요합니다.'] };
+      details: details.length ? details : [t('파일 지문과 측정 문구 폭이 기준과 같습니다 (폭 허용 오차 0.05px). 전체 문서 배치는 별도 확인이 필요합니다.',
+      'Fingerprint and sample widths match within 0.05 px. Check the document layout separately.')] };
   });
 }

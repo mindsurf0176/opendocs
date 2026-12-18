@@ -11,6 +11,8 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=apple/StoreKitBridge.swift");
     println!("cargo:rerun-if-changed=apple/OriginalFile.swift");
+    println!("cargo:rerun-if-changed=apple/Scan.swift");
+    println!("cargo:rerun-if-changed=apple/MacNative.swift");
     compile_apple_storekit_bridge();
     tauri_build::build();
 }
@@ -64,18 +66,14 @@ fn compile_apple_storekit_bridge() {
 
     let mut compiler = Command::new("xcrun");
     if target_os == "ios" {
-        compiler.args([
-            "--sdk",
-            sdk_name,
-            "swiftc",
-            "-whole-module-optimization",
-            "apple/OriginalFile.swift",
-        ]);
+        compiler.args(["--sdk", sdk_name, "swiftc", "apple/OriginalFile.swift"]);
     } else {
-        compiler.args(["--sdk", sdk_name, "swiftc"]);
+        compiler.args(["--sdk", sdk_name, "swiftc", "apple/MacNative.swift"]);
     }
     let swiftc_status = compiler
         .args([
+            "-whole-module-optimization",
+            "apple/Scan.swift",
             "-parse-as-library",
             "-O",
             "-target",
@@ -109,6 +107,16 @@ fn compile_apple_storekit_bridge() {
     println!("cargo:rustc-link-lib=framework=StoreKit");
     println!("cargo:rustc-link-lib=framework=Foundation");
 
+    for framework in [
+        "Vision",
+        "ImageIO",
+        "CoreGraphics",
+        "Security",
+        "UniformTypeIdentifiers",
+    ] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+
     if let Ok(swiftc_path_out) = Command::new("xcrun").args(["-f", "swiftc"]).output() {
         if swiftc_path_out.status.success() {
             let swiftc_path =
@@ -122,6 +130,9 @@ fn compile_apple_storekit_bridge() {
         }
     }
     if target_os == "macos" {
+        for framework in ["AppKit", "Quartz", "PDFKit"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
         println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
     }
 }

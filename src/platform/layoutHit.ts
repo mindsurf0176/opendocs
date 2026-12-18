@@ -1,4 +1,4 @@
-import type { HangulSource } from './hangulSession';
+import { sourceKey, type HangulSource } from './hangulSession';
 import type { PrintTextRun } from './officeLayout';
 
 type Paint = PrintTextRun & { source?: HangulSource };
@@ -29,10 +29,13 @@ export function layoutHit<T extends Paint>(runs: readonly T[], x: number, y: num
       if (!Number.isFinite(cell.x + cell.y + cell.width + cell.height) || cell.width <= 0 || cell.height <= 0) continue;
       if (!contains(cell, x, y)) continue;
       const path = run.docx?.source?.path;
-      const owner = path && path.length >= 4 ? path.slice(0, -1).join('/') : undefined;
+      const owner = run.source?.cellPath.length ? sourceKey(run.source).split('/').slice(0, -1).join('/') :
+        path && path.length >= 4 ? path.slice(0, -1).join('/') : undefined;
       if (owner && cellOwner && owner !== cellOwner &&
           !owner.startsWith(cellOwner + '/') && !cellOwner.startsWith(owner + '/')) conflictingCells = true;
-      if (owner) cellOwner = owner;
+      // Retain the deepest address even when the parent is painted again
+      // between two overlapping nested siblings.
+      if (owner && (!cellOwner || owner.length > cellOwner.length)) cellOwner = owner;
     } else if (run.source?.cellPath.length || (run.docx?.source?.path.length ?? 0) >= 4) {
       // Never extend a table line across an unknown cell boundary.
       if (!contains(run, x, y)) continue;
@@ -41,10 +44,12 @@ export function layoutHit<T extends Paint>(runs: readonly T[], x: number, y: num
       continue;
     }
     const size = cell ? cell.width * cell.height : Infinity;
+
     if (size > area) continue;
     if (size === area && (dy > vertical || (dy === vertical && dx > horizontal))) continue;
     if (size === area && dy === vertical && dx === horizontal && best &&
-        Math.abs(y - run.y - run.height / 2) >= Math.abs(y - best.y - best.height / 2)) continue;
+        (cell && Boolean(run.text) !== Boolean(best.text) ? !run.text :
+        Math.abs(y - run.y - run.height / 2) >= Math.abs(y - best.y - best.height / 2))) continue;
     best = run;
     area = size;
     vertical = dy;

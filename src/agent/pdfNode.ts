@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { pdfResources } from '../platform/pdfResources';
+import { uniquePdfText } from '../formats/pdfText';
 import { access, readFile } from 'node:fs/promises';
 import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 
@@ -67,13 +68,17 @@ export async function extractPdfPagesText(bytes: Uint8Array): Promise<PdfExtract
   try {
     for (let p = 1; p <= pdfDoc.numPages; p++) {
       const page = await pdfDoc.getPage(p);
-      const content = await page.getTextContent();
-      const text = content.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      pages.push({ page: p, text });
+      try {
+        const content = await page.getTextContent();
+        const text = uniquePdfText(content.items)
+          .map(item => item.str)
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        pages.push({ page: p, text });
+      } finally {
+        page.cleanup();
+      }
     }
   } finally {
     await pdfDoc.destroy();

@@ -1,4 +1,5 @@
-export type AppPlatform = 'web' | 'desktop' | 'ios' | 'android';
+import { detectAppPlatform, type AppPlatform } from './runtime';
+export { detectAppPlatform, type AppPlatform };
 
 export type ProFeatureId =
   | 'cross_format_convert'
@@ -23,25 +24,12 @@ export interface ProProductInfo {
 export interface MobileBillingAdapter {
   getProductInfo?: () => Promise<ProProductInfo>;
   checkEntitlement(): Promise<boolean>;
-  purchasePro(): Promise<{ unlocked: boolean; cancelled?: boolean; message?: string }>;
+  purchasePro(): Promise<{ unlocked: boolean; pending?: boolean; cancelled?: boolean; message?: string }>;
   restorePurchases(): Promise<{ unlocked: boolean; message?: string }>;
 }
 
 const MOBILE_PRO_STORAGE_KEY = 'opendocs:mobile-pro-unlocked';
 let billingAdapter: MobileBillingAdapter | null = null;
-
-export function detectAppPlatform(env?: { userAgent?: string; tauri?: boolean }): AppPlatform {
-  const isTauri =
-    env?.tauri ?? (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window);
-  if (!isTauri) return 'web';
-
-  const ua = (
-    env?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')
-  ).toLowerCase();
-  if (/android/.test(ua)) return 'android';
-  if (/(iphone|ipad|ipod)/.test(ua)) return 'ios';
-  return 'desktop';
-}
 
 function readLocalProUnlocked(): boolean {
   try {
@@ -104,7 +92,10 @@ export function isProFeatureAllowed(
 }
 
 export function registerMobileBillingAdapter(adapter: MobileBillingAdapter | null): void {
+  revision++;
   billingAdapter = adapter;
+  refreshRequested = false;
+  updateBilling({ busy: null, pending: readPending(), state: undefined });
 }
 
 export async function fetchMobileProProduct(options?: {
@@ -122,70 +113,126 @@ export async function fetchMobileProProduct(options?: {
   }
 }
 
-export async function syncMobileProEntitlement(options?: {
-  editionFlag?: string;
-  platform?: AppPlatform;
-}): Promise<ProEntitlementState> {
-  const current = resolveEntitlementState(options);
+type StoreOptions = { editionFlag?: string; platform?: AppPlatform };
+type Action = 'purchase' | 'restore';
+interface BillingSnapshot {
+  state?: ProEntitlementState;
+  busy: Action | null;
+  pending: boolean;
+}
+export interface BillingResult {
+  state: ProEntitlementState;
+  cancelled?: boolean;
+  pending?: boolean;
+  message?: string;
+  failed?: boolean;
+}
+
+const pendingKey = 'opendocs:mobile-pro-awaiting-approval';
+function readPending(): boolean {
+  try { return localStorage.getItem(pendingKey) === 'true'; } catch { return false; }
+}
+const listeners = new Set<() => void>();
+let snapshot: BillingSnapshot = { busy: null, pending: readPending() };
+let revision = 0;
+let refreshRequested = false;
+
+export const billingSnapshot = () => snapshot;
+export function subscribeBilling(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+function updateBilling(change: Partial<BillingSnapshot>) {
+  snapshot = { ...snapshot, ...change };
+  if (change.pending !== undefined) {
+    try {
+      if (change.pending) localStorage.setItem(pendingKey, 'true');
+      else localStorage.removeItem(pendingKey);
+    } catch { /* The in-memory lock still covers closing and reopening the sheet. */ }
+  }
+  for (const notify of listeners) notify();
+}
+
+function currentState(options?: StoreOptions) {
+  const fallback = resolveEntitlementState(options);
+  if (fallback.edition === 'open-source') return fallback;
+  return snapshot.state?.platform === fallback.platform ? snapshot.state : fallback;
+}
+
+function commit(unlocked: boolean, options?: StoreOptions) {
+  setMobileProUnlockedLocal(unlocked);
+  const state = resolveEntitlementState({ ...options, localUnlocked: unlocked });
+  updateBilling({ state, ...(unlocked ? { pending: false } : {}) });
+  return state;
+}
+
+// A check started before a purchase/restore may finish much later. Only the
+// latest observation may publish state or write the persistent offline cache.
+export async function syncMobileProEntitlement(options?: StoreOptions, storeEvent = false): Promise<ProEntitlementState> {
+  const current = currentState(options);
   if (current.edition === 'open-source' || !billingAdapter) return current;
-  try {
-    const unlocked = await billingAdapter.checkEntitlement();
-    setMobileProUnlockedLocal(unlocked);
-    return resolveEntitlementState({ ...options, localUnlocked: unlocked });
-  } catch {
+  if (snapshot.busy) {
+    if (storeEvent) refreshRequested = true;
     return current;
   }
-}
-
-export async function purchaseMobilePro(options?: {
-  editionFlag?: string;
-  platform?: AppPlatform;
-}): Promise<{ state: ProEntitlementState; cancelled?: boolean; message?: string }> {
-  const current = resolveEntitlementState(options);
-  if (current.edition === 'open-source') {
-    return { state: current, message: '오픈소스 데스크톱/웹 빌드는 모든 기능이 기본 포함됩니다.' };
-  }
-  if (!billingAdapter) {
-    return {
-      state: current,
-      message: '모바일 스토어 결제 어댑터(StoreKit 2 / Google Play Billing)가 아직 연결되지 않았습니다.',
-    };
-  }
-  const result = await billingAdapter.purchasePro();
-  if (result.unlocked) {
-    setMobileProUnlockedLocal(true);
-  }
-  return {
-    state: resolveEntitlementState({ ...options, localUnlocked: result.unlocked || current.isUnlocked }),
-    cancelled: result.cancelled,
-    message: result.message,
-  };
-}
-
-export async function restoreMobilePro(options?: {
-  editionFlag?: string;
-  platform?: AppPlatform;
-}): Promise<{ state: ProEntitlementState; message?: string; failed?: boolean }> {
-  const current = resolveEntitlementState(options);
-  if (current.edition === 'open-source') {
-    return { state: current };
-  }
-  if (!billingAdapter) {
-    return {
-      state: current,
-      failed: true,
-      message: '복원할 스토어 결제 어댑터(StoreKit 2 / Google Play Billing)가 연결되지 않았습니다.',
-    };
-  }
-  let result;
+  const ticket = ++revision;
   try {
-    result = await billingAdapter.restorePurchases();
+    const unlocked = await billingAdapter.checkEntitlement();
+    if (ticket !== revision || typeof unlocked !== 'boolean') return currentState(options);
+    if (!unlocked && globalThis.navigator?.onLine === false && !storeEvent) return currentState(options);
+    return commit(unlocked, options);
   } catch {
-    return { state: current, failed: true, message: '구매 내역을 확인하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.' };
+    return currentState(options);
   }
-  setMobileProUnlockedLocal(result.unlocked);
-  return {
-    state: resolveEntitlementState({ ...options, localUnlocked: result.unlocked }),
-    message: result.message,
-  };
+}
+
+async function performAction(action: Action, options?: StoreOptions): Promise<BillingResult> {
+  const current = currentState(options);
+  if (current.edition === 'open-source') return { state: current };
+  if (!billingAdapter) return { state: current, failed: true };
+  if (snapshot.busy || (action === 'purchase' && (snapshot.pending || current.isUnlocked))) {
+    return { state: current, pending: snapshot.pending, cancelled: true };
+  }
+  const ticket = ++revision;
+  updateBilling({ busy: action });
+  try {
+    const result: { unlocked: boolean; message?: string; cancelled?: boolean; pending?: boolean } =
+      action === 'purchase' ? await billingAdapter.purchasePro() : await billingAdapter.restorePurchases();
+    if (ticket !== revision) return { state: currentState(options), cancelled: true };
+    if (result.pending) {
+      updateBilling({ pending: true });
+      return { ...result, state: current };
+    }
+    if (result.cancelled) return { state: current, cancelled: true };
+    if (typeof result.unlocked !== 'boolean' ||
+        (!result.unlocked && (action === 'purchase' || globalThis.navigator?.onLine === false))) {
+      return { state: current, failed: true, message: result.message };
+    }
+    return { state: commit(result.unlocked, options), message: result.message };
+  } catch {
+    return { state: currentState(options), failed: true };
+  } finally {
+    if (ticket === revision) {
+      updateBilling({ busy: null });
+      if (refreshRequested) {
+        refreshRequested = false;
+        void syncMobileProEntitlement(options, true);
+      }
+    }
+  }
+}
+
+export function purchaseMobilePro(options?: StoreOptions) {
+  return performAction('purchase', options);
+}
+
+export function restoreMobilePro(options?: StoreOptions) {
+  return performAction('restore', options);
+}
+
+// StoreKit sends no transaction when a guardian declines Ask to Buy.
+// The user can explicitly dismiss that pending request without buying again.
+export function dismissDeclinedRequest() {
+  if (snapshot.pending && !snapshot.busy) updateBilling({ pending: false });
 }

@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { useMemo, useState } from 'react';
 import { Bot, Check, Copy, Play, X, Terminal, AlertCircle } from 'lucide-react';
 import type { OpenDocument } from '../types/document';
@@ -85,16 +86,16 @@ export function AgentDrawer({ open, doc, onClose, onApplyDocument }: AgentDrawer
       setError(null);
       const parsed = JSON.parse(opsText) as AgentPatchOp[];
       if (!Array.isArray(parsed)) {
-        throw new Error('JSON 배열 형식의 연산 목록([ ... ])을 입력하세요.');
+        throw new Error(t('JSON 배열 형식의 연산 목록([ ... ])을 입력하세요.', 'Enter a JSON array of operations ([ ... ]).'));
       }
       const res = applyPatchOps(doc, parsed);
       const diff = diffDocuments(doc, res.document);
       setLastDiff(JSON.stringify({ dryRun, applied: res.appliedCount, log: res.log, diff }, null, 2));
       if (!dryRun) {
-        onApplyDocument(res.document, `에이전트 패치 ${res.appliedCount}건 적용 완료`);
+        onApplyDocument(res.document, t(`에이전트 패치 ${res.appliedCount}건 적용 완료`, `Applied ${res.appliedCount} agent operations`));
       }
     } catch (err) {
-      setError((err as Error).message || '패치 적용 실패');
+      setError((err as Error).message || t('패치 적용 실패', 'Could not apply patch'));
     }
   };
 
@@ -118,19 +119,19 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
   return (
     <aside
       data-testid="agent-drawer"
-      aria-label="AI 에이전트 도구 패널"
+      aria-label={t('AI 에이전트 도구 패널', 'AI agent tools')}
       className="fixed inset-y-0 right-0 z-40 w-[min(430px,100vw)] border-l border-[var(--border)] bg-[var(--surface)] shadow-xl flex flex-col"
     >
       <div className="h-12 px-3.5 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Bot className="w-4 h-4 text-[var(--accent)] shrink-0" />
-          <span className="text-sm font-semibold truncate">에이전트 인터페이스</span>
+          <span className="text-sm font-semibold truncate">{t('에이전트 인터페이스', 'Agent interface')}</span>
         </div>
         <button
           type="button"
           onClick={onClose}
           className="toolbar-icon-btn"
-          aria-label="에이전트 패널 닫기"
+          aria-label={t('에이전트 패널 닫기', 'Close agent panel')}
         >
           <X className="w-4 h-4" />
         </button>
@@ -143,7 +144,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
           onClick={() => setTab('inspect')}
           className={`toolbar-seg ${tab === 'inspect' ? 'active' : ''}`}
         >
-          구조 IR
+          {t('구조 IR', 'Document IR')}
         </button>
         <button
           type="button"
@@ -154,7 +155,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
           }}
           className={`toolbar-seg ${tab === 'patch' ? 'active' : ''}`}
         >
-          JSON 패치
+          {t('JSON 패치', 'JSON patch')}
         </button>
         <button
           type="button"
@@ -171,7 +172,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
           <>
             <div className="flex items-center justify-between">
               <span className="font-semibold text-[var(--text-secondary)]">
-                주소 지정 가능한 문서 아웃라인 (JSON)
+                {t('주소 지정 가능한 문서 아웃라인 (JSON)', 'Addressable outline (JSON)')}
               </span>
               <button
                 type="button"
@@ -179,7 +180,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
                 className="toolbar-btn text-[11px]"
               >
                 {copiedKey === 'ir' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                <span>IR 복사</span>
+                <span>{t('IR 복사', 'Copy IR')}</span>
               </button>
             </div>
             <pre className="p-2.5 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto max-h-64">
@@ -188,7 +189,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
 
             <div className="flex items-center justify-between pt-1">
               <span className="font-semibold text-[var(--text-secondary)]">
-                토큰 절약형 Markdown 뷰
+                {t('토큰 절약형 Markdown 뷰', 'Compact Markdown view')}
               </span>
               <button
                 type="button"
@@ -196,7 +197,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
                 className="toolbar-btn text-[11px]"
               >
                 {copiedKey === 'md' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                <span>Markdown 복사</span>
+                <span>{t('Markdown 복사', 'Copy Markdown')}</span>
               </button>
             </div>
             <pre className="p-2.5 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] font-mono text-[11px] whitespace-pre-wrap overflow-x-auto max-h-64">
@@ -208,8 +209,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
         {tab === 'patch' && (
           <>
             <p className="text-[var(--text-secondary)] leading-relaxed">
-              에이전트가 생성한 선언형 JSON 패치 연산을 현재 문서에 바로 적용하거나 Dry-Run으로
-              Diff를 먼저 확인할 수 있습니다.
+              {t('에이전트가 생성한 선언형 JSON 패치 연산을 현재 문서에 바로 적용하거나 Dry-Run으로 Diff를 먼저 확인할 수 있습니다.', 'Apply agent-generated JSON operations to this document or preview changes with a dry run.')}
             </p>
             <textarea
               data-testid="agent-ops-input"
@@ -225,7 +225,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
                 onClick={() => runPatch(true)}
                 className="toolbar-btn flex-1 justify-center"
               >
-                <span>Dry-Run (Diff 미리보기)</span>
+                <span>{t('Dry-Run (Diff 미리보기)', 'Dry run (preview changes)')}</span>
               </button>
               <button
                 type="button"
@@ -234,7 +234,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
                 className="inline-flex items-center justify-center gap-1.5 h-7 px-3 rounded-md text-xs font-medium bg-[var(--accent)] text-white hover:opacity-92 flex-1"
               >
                 <Play className="w-3.5 h-3.5" />
-                <span>패치 적용</span>
+                <span>{t('패치 적용', 'Apply patch')}</span>
               </button>
             </div>
 
@@ -247,7 +247,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
 
             {lastDiff && (
               <div className="space-y-1">
-                <span className="font-semibold text-[var(--text-secondary)]">실행 결과 & Diff</span>
+                <span className="font-semibold text-[var(--text-secondary)]">{t('실행 결과 & Diff', 'Result & diff')}</span>
                 <pre className="p-2.5 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto max-h-60">
                   {lastDiff}
                 </pre>
@@ -261,7 +261,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-[var(--text-secondary)] inline-flex items-center gap-1">
-                  <Terminal className="w-3.5 h-3.5" /> CLI 빠른 명령
+                  <Terminal className="w-3.5 h-3.5" /> {t('CLI 빠른 명령', 'CLI quick start')}
                 </span>
                 <button
                   type="button"
@@ -269,7 +269,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
                   className="toolbar-btn text-[11px]"
                 >
                   {copiedKey === 'cli' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                  <span>복사</span>
+                  <span>{t('복사', 'Copy')}</span>
                 </button>
               </div>
               <pre className="p-2.5 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto">
@@ -280,7 +280,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
             <div className="space-y-1.5 pt-2">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-[var(--text-secondary)]">
-                  MCP 서버 설정 (Codex / Claude / Cursor / Antigravity)
+                  {t('MCP 서버 설정 (Codex / Claude / Cursor / Antigravity)', 'MCP server setup (Codex / Claude / Cursor / Antigravity)')}
                 </span>
                 <button
                   type="button"
@@ -288,7 +288,7 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
                   className="toolbar-btn text-[11px]"
                 >
                   {copiedKey === 'mcp' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                  <span>복사</span>
+                  <span>{t('복사', 'Copy')}</span>
                 </button>
               </div>
               <pre className="p-2.5 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] font-mono text-[11px] overflow-x-auto">
@@ -298,12 +298,10 @@ opendocs edit "${doc.nativePath ?? doc.name}" --ops '${opsText.replace(/\s+/g, '
 
             <div className="p-2.5 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] space-y-1">
               <div className="font-semibold text-[var(--text-primary)]">
-                브라우저 자동화 브리지 (`window.__OPENDOCS_AGENT__`)
+                {t('브라우저 자동화 브리지 (`window.__OPENDOCS_AGENT__`)', 'Browser bridge (window.__OPENDOCS_AGENT__)')}
               </div>
               <p className="text-[var(--text-secondary)] leading-relaxed">
-                브라우저 에이전트는 DOM 클릭 대신 `window.__OPENDOCS_AGENT__.inspect()`,
-                `read()`, `applyOps([...])`를 직접 호출해 현재 열린 문서를 정밀 편집할 수
-                있습니다.
+                {t('브라우저 에이전트는 DOM 클릭 대신 `window.__OPENDOCS_AGENT__.inspect()`, `read()`, `applyOps([...])`를 직접 호출해 현재 열린 문서를 정밀 편집할 수 있습니다.', 'Browser agents can edit this document by calling window.__OPENDOCS_AGENT__.inspect(), read() and applyOps([...]) directly.')}
               </p>
             </div>
           </>

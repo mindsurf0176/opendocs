@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { PdfPageView, PdfPageThumbnail } from '../../editors/pdf/PdfPageViews';
 
-vi.mock('pdfjs-dist', () => ({ Util: { transform: () => [1, 0, 0, 12, 0, 12] } }));
+const getDocument = vi.hoisted(() => vi.fn());
+vi.mock('pdfjs-dist', () => ({ getDocument, Util: { transform: () => [1, 0, 0, 12, 0, 12] } }));
 let root: Root, host: HTMLDivElement;
 let notify: IntersectionObserverCallback;
 const flush = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); }); };
@@ -24,7 +25,9 @@ it('indexes distant PDF pages without rasterizing them, paints on jump and relea
     rotate: 0,
     getViewport: ({ scale }: { scale: number }) => ({ width: 600 * scale, height: 900 * scale, transform: [] }),
     render,
-    getTextContent: async () => ({ items: [{ str: 'find me', width: 30, transform: [] }] }),
+    getTextContent: async () => ({ items: [15,16].map(x => ({
+      str:'find me', width:30, height:12, transform:[12,0,0,12,x,640],
+    })) }),
   }));
   const extracted = vi.fn();
   const props = {
@@ -42,7 +45,7 @@ it('indexes distant PDF pages without rasterizing them, paints on jump and relea
   await act(async () => intersect(true)); await flush();
   expect(render).toHaveBeenCalledTimes(1);
   expect(host.querySelector('canvas')!.width).toBe(600);
-  expect(host.textContent).toContain('find me');
+  expect(host.textContent?.match(/find me/g)).toHaveLength(1);
   await act(async () => root.render(<PdfPageView {...props} onTextExtracted={vi.fn()} />)); await flush();
   expect(render).toHaveBeenCalledTimes(1); // parent callback identity must not repaint
   await act(async () => intersect(false));
@@ -62,4 +65,30 @@ it('does not render thumbnails until they approach the sidebar viewport', async 
   expect(render).toHaveBeenCalledTimes(1);
   await act(async () => notify([{ target: canvas, isIntersecting: false } as unknown as IntersectionObserverEntry], {} as IntersectionObserver));
   expect(canvas.width).toBe(0);
+});
+
+it('shares an imported document until the last thumbnail exits and bounds large backing stores', async () => {
+  const destroy = vi.fn(async () => {});
+  const cleanup = vi.fn();
+  const bytes = new Uint8Array([1, 2, 3]);
+  const page = {
+    rotate: 0, getViewport: () => ({ width: 5000, height: 6000 }),
+    render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }), cleanup,
+  };
+  getDocument.mockReturnValue({ promise: Promise.resolve({ getPage: async () => page }), destroy });
+  await act(async () => root.render(<>{[0, 1].map(i => <PdfPageThumbnail key={i} pdfDoc={null}
+    pageItem={{ id: String(i), sourceIndex: i, rotation: 0, externalPdfBytes: bytes }} />)}</>));
+  const canvases = Array.from(host.querySelectorAll('canvas'));
+  const intersect = (targets: Element[], isIntersecting: boolean) => notify(targets.map(target =>
+    ({ target, isIntersecting } as IntersectionObserverEntry)), {} as IntersectionObserver);
+  await act(async () => intersect(canvases, true)); await flush();
+  expect(getDocument).toHaveBeenCalledOnce();
+  expect(getDocument.mock.calls[0][0].data).not.toBe(bytes);
+  expect(getDocument.mock.calls[0][0].data).toEqual(bytes);
+  expect(cleanup).toHaveBeenCalledTimes(2);
+  expect(canvases[0].width * canvases[0].height).toBeLessThanOrEqual(512 * 768);
+  await act(async () => intersect([canvases[0]], false));
+  expect(destroy).not.toHaveBeenCalled();
+  await act(async () => intersect([canvases[1]], false));
+  expect(destroy).toHaveBeenCalledOnce();
 });

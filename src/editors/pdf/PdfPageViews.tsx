@@ -1,19 +1,46 @@
 import { usePageVisibility } from '../../hooks/usePageVisibility';
 import { queuePageWork } from '../../hooks/pageWorkQueue';
-import { useEffect, useRef, useState } from 'react';
+import { findPdfHits, spanHighlights } from './pdfSearch';
+import { computeTextSpanBox, extractPageGlyphAdvances, type PdfTextStyleMeta } from './pdfGlyphMetrics';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { pdfResources } from '../../platform/pdfResources';
+import { uniquePdfText } from '../../formats/pdfText';
+import type { RedactionBox } from '../../formats/pdfPii';
 import * as pdfjsLib from 'pdfjs-dist';
 import { Trash2 } from 'lucide-react';
 import type { PdfAnnotation, PdfPageItem } from '../../types/document';
 
-export type PdfTool = 'select' | 'text' | 'highlight' | 'draw' | 'note' | 'whiteout';
+export type PdfTool = 'select' | 'text' | 'highlight' | 'draw' | 'note' | 'whiteout' | 'redact';
 
 interface TextSpanItem {
   str: string;
+  family?: string;
   left: number;
   top: number;
   fontSize: number;
   width: number;
+  angle: number;
+  dir: 'ltr' | 'rtl' | 'ttb';
+  advances?: number[];
+}
+
+let sharedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+function getMeasureCtx(): CanvasRenderingContext2D | null {
+  if (typeof document === 'undefined') return null;
+  if (sharedMeasureCtx === undefined) {
+    const c = document.createElement('canvas');
+    c.width = 1;
+    c.height = 1;
+    sharedMeasureCtx = c.getContext('2d');
+  }
+  return sharedMeasureCtx;
+}
+
+function escapeCssFont(family: string): string {
+  const clean = family.replace(/["\\\r\n;{}]/g, '').trim();
+  if (!clean) return 'sans-serif';
+  if (/^(?:serif|sans-serif|monospace|cursive|fantasy|system-ui)$/i.test(clean)) return clean;
+  return `"${clean}", sans-serif`;
 }
 
 interface PdfPageCanvasProps {
@@ -21,18 +48,57 @@ interface PdfPageCanvasProps {
   pageItem: PdfPageItem;
   pageNumber: number;
   zoom: number;
+  fitWidth?: number;
   tool: PdfTool;
   color: string;
   searchQuery: string;
+  activeHit?: { index: number };
+  textIndexed?: boolean;
   annotations: PdfAnnotation[];
+  redactionBoxes?: RedactionBox[];
   selectedAnnotId: string | null;
   onSelectAnnotation: (id: string | null) => void;
   onAddAnnotation: (annot: PdfAnnotation) => void;
+  onAddRedactionBox?: (box: Omit<RedactionBox, 'id'>) => void;
+  onRemoveRedactionBox?: (id: string) => void;
   onUpdateAnnotation: (id: string, patch: Partial<PdfAnnotation>) => void;
   onMoveAnnotation: (id: string, x: number, y: number) => void;
   onResizeAnnotation: (id: string, w: number, h: number) => void;
   onDeleteAnnotation: (id: string) => void;
   onTextExtracted?: (pageId: string, fullText: string) => void;
+}
+
+// All inserted pages and thumbnails from one import share the same byte array.
+// PDF.js transfers the copy to its worker. Never transfer the model's source.
+const imports = new WeakMap<Uint8Array, { task: pdfjsLib.PDFDocumentLoadingTask; users: number }>();
+
+function useExternalPdf(bytes: Uint8Array | undefined, needed: boolean) {
+  const [loaded, setLoaded] = useState<{ bytes: Uint8Array; doc: pdfjsLib.PDFDocumentProxy }>();
+  useEffect(() => {
+    setLoaded(undefined);
+    if (!needed || !bytes) return;
+    const entry = imports.get(bytes) ?? {
+      task: pdfjsLib.getDocument({ data: new Uint8Array(bytes), ...pdfResources() }), users: 0,
+    };
+    imports.set(bytes, entry);
+    entry.users++;
+    let active = true;
+    void entry.task.promise.then(doc => { if (active) setLoaded({ bytes, doc }); }).catch(() => {});
+    return () => {
+      active = false;
+      if (--entry.users === 0) {
+        imports.delete(bytes);
+        void entry.task.destroy().catch(() => {});
+      }
+    };
+  }, [bytes, needed]);
+  return needed && loaded && loaded.bytes === bytes ? loaded.doc : null;
+}
+
+// Keep CSS geometry, text and annotation coordinates at the requested zoom.
+// Limit the backing store even for poster-size PDFs on Retina screens.
+function rasterScale(width: number, height: number, pixels = 8_000_000, minimum = 1) {
+  return Math.min(Math.max(window.devicePixelRatio || 1, minimum), 2, Math.sqrt(pixels / (width * height)), 8192 / Math.max(width, height));
 }
 
 export function PdfPageThumbnail({
@@ -43,25 +109,7 @@ export function PdfPageThumbnail({
   pageItem: PdfPageItem;
 }) {
   const { ref: canvasRef, visible } = usePageVisibility<HTMLCanvasElement>();
-  const [externalDoc, setExternalDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    if (!visible || !pageItem.externalPdfBytes) {
-      setExternalDoc(null);
-      return;
-    }
-    const loading = pdfjsLib.getDocument({ data: new Uint8Array(pageItem.externalPdfBytes), ...pdfResources() });
-    loading.promise
-      .then((d) => {
-        if (active) setExternalDoc(d);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      loading.destroy().catch(() => {});
-    };
-  }, [pageItem.externalPdfBytes, visible]);
+  const externalDoc = useExternalPdf(pageItem.externalPdfBytes, visible);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,21 +128,23 @@ export function PdfPageThumbnail({
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, w, h);
       }
-      return;
+      return () => { canvas.width = canvas.height = 0; };
     }
 
     const activePdf = pageItem.externalPdfBytes ? externalDoc : pdfDoc;
     if (!activePdf) return;
 
     (async () => {
+      let page: pdfjsLib.PDFPageProxy | undefined;
       try {
-        const page = await activePdf.getPage(pageItem.sourceIndex + 1);
+        page = await activePdf.getPage(pageItem.sourceIndex + 1);
         if (cancelled) return;
+        const rotation = (((page.rotate + pageItem.rotation) % 360) + 360) % 360;
         const viewport = page.getViewport({
           scale: 0.22,
-          rotation: (page.rotate + pageItem.rotation) % 360,
+          rotation,
         });
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = rasterScale(viewport.width, viewport.height, 512 * 768);
         canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
         canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
         const ctx = canvas.getContext('2d');
@@ -105,6 +155,9 @@ export function PdfPageThumbnail({
         if (cancelled) return;
       } catch {
         // Ignore cancelled/destroyed document race
+      } finally {
+        // PDF.js defers cleanup while another render of this page is active.
+        page?.cleanup?.();
       }
     })();
 
@@ -128,14 +181,20 @@ export function PdfPageView({
   pdfDoc,
   pageItem,
   pageNumber,
-  zoom,
+  zoom: magnification,
+  fitWidth,
   tool,
   color,
   searchQuery,
+  activeHit,
+  textIndexed,
   annotations,
+  redactionBoxes,
   selectedAnnotId,
   onSelectAnnotation,
   onAddAnnotation,
+  onAddRedactionBox,
+  onRemoveRedactionBox,
   onUpdateAnnotation,
   onMoveAnnotation,
   onResizeAnnotation,
@@ -148,8 +207,10 @@ export function PdfPageView({
   onTextExtractedRef.current = onTextExtracted;
   const overlayRef = useRef<HTMLDivElement>(null);
   const [baseDims, setBaseDims] = useState({ width: 595, height: 842 });
+  const zoom = magnification * (fitWidth ? Math.min(1, fitWidth / baseDims.width) : 1);
   const dims = { width: baseDims.width * zoom, height: baseDims.height * zoom };
   const [textSpans, setTextSpans] = useState<TextSpanItem[]>([]);
+  const paintedZoom = useRef<number | undefined>(undefined);
   const [drawingPoints, setDrawingPoints] = useState<Array<{ x: number; y: number }>>([]);
   const [boxDraft, setBoxDraft] = useState<{
     x0: number;
@@ -161,63 +222,51 @@ export function PdfPageView({
   const [resizePreview, setResizePreview] = useState<{ id: string; w: number; h: number } | null>(
     null,
   );
-  const [externalDoc, setExternalDoc] = useState<pdfjsLib.PDFDocumentProxy | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    if ((!visible && !searchQuery.trim()) || !pageItem.externalPdfBytes) {
-      setExternalDoc(null);
-      return;
-    }
-    const loading = pdfjsLib.getDocument({ data: new Uint8Array(pageItem.externalPdfBytes), ...pdfResources() });
-    loading.promise
-      .then((d) => {
-        if (active) setExternalDoc(d);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-      loading.destroy().catch(() => {});
-    };
-  }, [pageItem.externalPdfBytes, visible, !!searchQuery.trim()]);
+  const indexing = !!searchQuery.trim() && !textIndexed;
+  const externalDoc = useExternalPdf(pageItem.externalPdfBytes, visible || indexing);
 
   useEffect(() => {
     let cancelled = false;
     if (pageItem.sourceIndex === -1) {
       setBaseDims({ width: 595, height: 842 });
-      onTextExtractedRef.current?.(pageItem.id, '');
+
       return;
     }
     const activePdf = pageItem.externalPdfBytes ? externalDoc : pdfDoc;
     if (!activePdf) return;
+    if (!indexing) return;
     const cancelPending = queuePageWork(async () => {
       if (cancelled) return;
       const page = await activePdf.getPage(pageItem.sourceIndex + 1);
-      if (cancelled) return;
-      const viewport = page.getViewport({ scale: 1, rotation: (page.rotate + pageItem.rotation) % 360 });
-      setBaseDims({ width: viewport.width, height: viewport.height });
-      const content = await page.getTextContent();
-      if (!cancelled) onTextExtractedRef.current?.(pageItem.id,
-        content.items.flatMap(item => 'str' in item ? [item.str] : []).join(' '));
+      try {
+        if (cancelled) return;
+        const viewport = page.getViewport({ scale: 1, rotation: (((page.rotate + pageItem.rotation) % 360) + 360) % 360 });
+        setBaseDims({ width: viewport.width, height: viewport.height });
+        const content = await page.getTextContent();
+        if (!cancelled) onTextExtractedRef.current?.(pageItem.id,
+          uniquePdfText(content.items).filter(item => item.str).map(item => item.str).join(' '));
+      } finally {
+        page.cleanup?.();
+      }
     });
     return () => { cancelled = true; cancelPending(); };
-  }, [pdfDoc, externalDoc, pageItem.id, pageItem.sourceIndex, pageItem.rotation, pageItem.externalPdfBytes]);
+  }, [pdfDoc, externalDoc, pageItem.id, pageItem.sourceIndex, pageItem.rotation, pageItem.externalPdfBytes, indexing]);
 
   useEffect(() => {
     let cancelled = false;
     let rendering: pdfjsLib.RenderTask | undefined;
     const canvas = canvasRef.current;
     if (!canvas) return;
+    setTextSpans([]);
     if (!visible) {
       canvas.width = canvas.height = 0;
-      setTextSpans([]);
       return;
     }
 
     if (pageItem.sourceIndex === -1) {
       const w = Math.round(595 * zoom);
       const h = Math.round(842 * zoom);
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = rasterScale(w, h);
       canvas.width = w * dpr;
       canvas.height = h * dpr;
       const ctx = canvas.getContext('2d');
@@ -228,23 +277,28 @@ export function PdfPageView({
       }
 
       setTextSpans([]);
-      return;
+      return () => { canvas.width = canvas.height = 0; };
     }
 
     const activePdf = pageItem.externalPdfBytes ? externalDoc : pdfDoc;
     if (!activePdf) return;
 
     (async () => {
+      let page: pdfjsLib.PDFPageProxy | undefined;
       try {
-        const page = await activePdf.getPage(pageItem.sourceIndex + 1);
+        page = await activePdf.getPage(pageItem.sourceIndex + 1);
         if (cancelled) return;
+        const rotation = (((page.rotate + pageItem.rotation) % 360) + 360) % 360;
         const viewport = page.getViewport({
           scale: zoom,
-          rotation: (page.rotate + pageItem.rotation) % 360,
+          rotation,
         });
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
+        const base = page.getViewport({ scale: 1, rotation });
+        setBaseDims({ width: base.width, height: base.height });
+        // Preserve fine form marks while fitting a page into a narrow viewport.
+        const dpr = rasterScale(viewport.width, viewport.height, 8_000_000, fitWidth ? 1 / zoom : 1);
+        canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+        canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
 
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
@@ -256,22 +310,32 @@ export function PdfPageView({
         // Only visible pages need positioned selectable text spans.
         const textContent = await page.getTextContent();
         if (cancelled) return;
-        const spans: TextSpanItem[] = [];
-        for (const rawItem of textContent.items) {
-          if (!('str' in rawItem) || !rawItem.str) continue;
-          const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
-          const fontHeight = Math.hypot(tx[2], tx[3]) || 12 * zoom;
-          spans.push({
-            str: rawItem.str,
-            left: tx[4],
-            top: tx[5] - fontHeight,
-            fontSize: fontHeight,
-            width: Math.max(8, (rawItem.width ?? 0) * zoom),
-          });
-        }
+        const filteredItems = uniquePdfText(textContent.items).filter(item => Boolean(item.str));
+        const advancesMap = await extractPageGlyphAdvances(page, filteredItems);
+        if (cancelled) return;
+        const userUnit = page.userUnit || 1;
+        const spans: TextSpanItem[] = filteredItems.map((rawItem, idx) => {
+          const style = textContent.styles?.[rawItem.fontName] as PdfTextStyleMeta | undefined;
+          const computed = computeTextSpanBox(rawItem, viewport, style, userUnit);
+          return {
+            str: computed.str,
+            family: computed.family,
+            left: computed.left,
+            top: computed.top,
+            angle: computed.angle,
+            fontSize: computed.fontSize,
+            width: computed.width,
+            dir: computed.dir,
+            advances: advancesMap.get(idx),
+          };
+        });
+        paintedZoom.current = zoom;
         setTextSpans(spans);
       } catch {
         // Ignore cancelled render tasks
+      } finally {
+        // PDF.js defers cleanup while another render of this page is active.
+        page?.cleanup?.();
       }
     })();
 
@@ -287,6 +351,7 @@ export function PdfPageView({
     pageItem.sourceIndex,
     pageItem.rotation,
     pageItem.externalPdfBytes,
+    fitWidth,
     zoom,
     visible,
   ]);
@@ -324,7 +389,7 @@ export function PdfPageView({
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     if (tool === 'draw') {
       setDrawingPoints([pt]);
-    } else if (tool === 'highlight' || tool === 'whiteout') {
+    } else if (tool === 'highlight' || tool === 'whiteout' || tool === 'redact') {
       setBoxDraft({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y });
     }
   };
@@ -332,7 +397,7 @@ export function PdfPageView({
   const handlePointerMove = (e: React.PointerEvent) => {
     if (tool === 'draw' && drawingPoints.length > 0) {
       setDrawingPoints((prev) => [...prev, toNorm(e.clientX, e.clientY)]);
-    } else if ((tool === 'highlight' || tool === 'whiteout') && boxDraft) {
+    } else if ((tool === 'highlight' || tool === 'whiteout' || tool === 'redact') && boxDraft) {
       const pt = toNorm(e.clientX, e.clientY);
       setBoxDraft((prev) => (prev ? { ...prev, x1: pt.x, y1: pt.y } : null));
     }
@@ -351,31 +416,68 @@ export function PdfPageView({
         strokeWidth: 2.2,
       });
     }
-    if ((tool === 'highlight' || tool === 'whiteout') && boxDraft) {
+    if ((tool === 'highlight' || tool === 'whiteout' || tool === 'redact') && boxDraft) {
       const x = Math.min(boxDraft.x0, boxDraft.x1);
       const y = Math.min(boxDraft.y0, boxDraft.y1);
       const w = Math.abs(boxDraft.x1 - boxDraft.x0);
       const h = Math.abs(boxDraft.y1 - boxDraft.y0);
       if (w > 0.01 && h > 0.005) {
-        onAddAnnotation({
-          id: `annot-${Date.now().toString(36)}`,
-          pageId: pageItem.id,
-          type: tool,
-          x,
-          y,
-          w,
-          h,
-          text: tool === 'whiteout' ? '' : undefined,
-          fontSize: tool === 'whiteout' ? 12 : undefined,
-          color: tool === 'whiteout' ? '#18181B' : color === '#18181B' ? '#FACC15' : color,
-        });
+        if (tool === 'redact') {
+          onAddRedactionBox?.({ pageIndex: pageNumber - 1, x, y, w, h });
+        } else {
+          onAddAnnotation({
+            id: `annot-${Date.now().toString(36)}`,
+            pageId: pageItem.id,
+            type: tool,
+            x,
+            y,
+            w,
+            h,
+            text: tool === 'whiteout' ? '' : undefined,
+            fontSize: tool === 'whiteout' ? 12 : undefined,
+            color: tool === 'whiteout' ? '#18181B' : color === '#18181B' ? '#FACC15' : color,
+          });
+        }
       }
     }
     setDrawingPoints([]);
     setBoxDraft(null);
   };
 
-  const lowerQuery = searchQuery.trim().toLowerCase();
+  const highlights = useMemo(() => {
+    if (!searchQuery.trim()) return [];
+    const strings = textSpans.map(span => span.str);
+    const hits = findPdfHits(strings.join(' '), searchQuery);
+    if (!hits.length) return [];
+    const ctx = getMeasureCtx();
+    return spanHighlights(strings, hits, (index, text) => {
+      const span = textSpans[index];
+      if (!span) return 0;
+      if (span.advances && text.length < span.advances.length) {
+        return span.advances[text.length];
+      }
+      if (!ctx?.measureText || !span.family) return 0;
+      ctx.font = `32px ${escapeCssFont(span.family)}`;
+      return ctx.measureText(text).width;
+    }, { rtl: (index) => textSpans[index]?.dir === 'rtl' });
+  }, [textSpans, searchQuery]);
+  // First bring the placeholder into view, then center its exact match once
+  // the lazy text layer mounts. Manual scrolling away should not pull it back.
+  const pendingHit = useRef(false);
+  useEffect(() => {
+    pendingHit.current = !!activeHit;
+    if (activeHit && !pageRef.current?.querySelector('[data-active-hit]')) {
+      pageRef.current?.scrollIntoView?.({block:'center', inline:'center'});
+    }
+  }, [activeHit, pageRef, zoom]);
+  useEffect(() => {
+    if (!pendingHit.current || paintedZoom.current !== zoom) return;
+    const mark = pageRef.current?.querySelector('[data-active-hit]');
+    if (mark) {
+      mark.scrollIntoView?.({block:'center', inline:'center'});
+      pendingHit.current = false;
+    }
+  }, [activeHit, highlights, pageRef, zoom]);
 
   const startAnnotDrag = (e: React.PointerEvent, annot: PdfAnnotation) => {
     const rect = overlayRef.current?.getBoundingClientRect();
@@ -463,7 +565,7 @@ export function PdfPageView({
         className={`relative bg-white shadow-sm border border-black/15 overflow-hidden ${
           tool === 'select' ? 'select-text' : 'touch-none select-none'
         } ${
-          tool === 'draw' || tool === 'highlight' || tool === 'whiteout'
+          tool === 'draw' || tool === 'highlight' || tool === 'whiteout' || tool === 'redact'
             ? 'cursor-crosshair'
             : tool === 'text' || tool === 'note'
               ? 'cursor-text'
@@ -484,7 +586,7 @@ export function PdfPageView({
           }`}
         >
           {textSpans.map((sp, i) => {
-            const matched = lowerQuery.length > 0 && sp.str.toLowerCase().includes(lowerQuery);
+
             return (
               <span
                 key={i}
@@ -493,13 +595,20 @@ export function PdfPageView({
                   left: sp.left,
                   top: sp.top,
                   fontSize: sp.fontSize,
+                  fontFamily: sp.family ? escapeCssFont(sp.family) : undefined,
                   lineHeight: 1,
                   whiteSpace: 'pre',
+                  direction: sp.dir === 'rtl' ? 'rtl' : 'ltr',
                   color: 'transparent',
-                  backgroundColor: matched ? 'rgba(250, 204, 21, 0.45)' : 'transparent',
-                  borderRadius: matched ? '2px' : undefined,
+                  transform: `rotate(${sp.angle}rad)`,
+                  transformOrigin: 'top left',
                 }}
               >
+                {highlights[i]?.map(part => <span key={part.index} aria-hidden
+                  data-active-hit={part.index === activeHit?.index || undefined}
+                  style={{position:'absolute', pointerEvents:'none', top:0, height:sp.fontSize,
+                    left:part.left*sp.width, width:part.width*sp.width,
+                    backgroundColor:part.index === activeHit?.index ? '#f9731680' : '#facc1573'}} />)}
                 {sp.str}
               </span>
             );
@@ -518,10 +627,10 @@ export function PdfPageView({
               y={Math.min(boxDraft.y0, boxDraft.y1) * 100}
               width={Math.abs(boxDraft.x1 - boxDraft.x0) * 100}
               height={Math.abs(boxDraft.y1 - boxDraft.y0) * 100}
-              fill={tool === 'whiteout' ? '#FFFFFF' : color === '#18181B' ? '#FACC15' : color}
-              fillOpacity={tool === 'whiteout' ? 0.92 : 0.35}
-              stroke={tool === 'whiteout' ? '#1D4ED8' : undefined}
-              strokeWidth={tool === 'whiteout' ? 0.25 : 0}
+              fill={tool === 'redact' ? '#09090b' : tool === 'whiteout' ? '#FFFFFF' : color === '#18181B' ? '#FACC15' : color}
+              fillOpacity={tool === 'redact' ? 0.8 : tool === 'whiteout' ? 0.92 : 0.35}
+              stroke={tool === 'redact' ? '#e11d48' : tool === 'whiteout' ? '#1D4ED8' : undefined}
+              strokeWidth={tool === 'redact' || tool === 'whiteout' ? 0.3 : 0}
             />
           )}
           {annotations
@@ -556,6 +665,34 @@ export function PdfPageView({
             />
           )}
         </svg>
+
+        {/* Pending Redaction Preview Boxes */}
+        {redactionBoxes?.map((box) => (
+          <div
+            key={box.id}
+            data-annot-control="true"
+            data-testid="pdf-redaction-box"
+            style={{
+              position: 'absolute',
+              left: `${box.x * 100}%`,
+              top: `${box.y * 100}%`,
+              width: `${box.w * 100}%`,
+              height: `${box.h * 100}%`,
+            }}
+            className="z-[15] bg-zinc-950/75 border-2 border-dashed border-rose-500 group"
+          >
+            {onRemoveRedactionBox && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onRemoveRedactionBox(box.id); }}
+                className="opacity-0 group-hover:opacity-100 focus:opacity-100 absolute -top-2.5 -right-2.5 p-1 rounded-full bg-rose-600 text-white shadow-xs"
+                aria-label="가리기 후보 제거"
+              >
+                <Trash2 className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
+        ))}
 
         {/* Highlight Boxes (selectable & draggable in select mode) */}
         {annotations

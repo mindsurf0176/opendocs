@@ -110,6 +110,12 @@ export function createDocxInsertionSession(bytes: Uint8Array) {
   let pending: Promise<{ layout: OfficeLayout; keys: Set<string> } | undefined> | undefined;
   let measured: OfficeLayout | undefined;
   let queue: Promise<unknown> = Promise.resolve();
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const release = () => {
+    measured?.destroy();
+    measured = undefined;
+    pending = undefined;
+  };
   const prepare = () => pending ??= (async () => {
     const copy = await measureCopy(bytes, lifetime.signal);
     if (!copy || lifetime.signal.aborted) return;
@@ -158,15 +164,23 @@ export function createDocxInsertionSession(bytes: Uint8Array) {
   }
   return {
     lines(...args: Parameters<typeof measure>) {
+      clearTimeout(idle);
       const result = queue.then(() => measure(...args));
-      queue = result.catch(() => {});
+      const tail = result.catch(() => {});
+      queue = tail;
+      // The probe owns a second complete Word renderer. Keep it for quick
+      // page/zoom changes, then discard it once the last request settles.
+      void tail.then(() => {
+        if (queue === tail && !lifetime.signal.aborted && measured) idle = setTimeout(release, 15_000);
+      });
       return result;
     },
     destroy() {
+      clearTimeout(idle);
       lifetime.abort();
       bytes = new Uint8Array();
       // A running renderer owns its resources until it settles.
-      void queue.finally(() => { measured?.destroy(); measured = undefined; pending = undefined; });
+      void queue.finally(release);
     },
   };
 }

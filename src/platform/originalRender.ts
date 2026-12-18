@@ -1,7 +1,7 @@
 import { boundedEntry } from '../formats/zipEntry';
 import type { OpenDocument } from '../types/document';
 import { fileSha256, isIosTauriRuntime, isTauriRuntime } from './fileSystem';
-import { currentPrintSource, getOriginalPrintSource } from './printExport';
+import { currentPrintSource, getOriginalPrintSource } from './printSource';
 
 const hangul = { name: '한컴 한글', provider: 'HWPFrame.HwpObject' };
 export const originalApps = {

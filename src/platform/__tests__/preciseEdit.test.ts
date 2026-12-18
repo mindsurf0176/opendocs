@@ -10,9 +10,11 @@ import { checkRegion, fieldOperation, sheetField, startEdit, verifyEdit,
 vi.mock('../preciseLocalCheck', () => ({ checkLocalDetail: vi.fn() }));
 const detail = { dpi: 300, changed: 8, warnings: ['직접 확인'] };
 
-vi.mock('../printExport', () => ({
+vi.mock('../printSource', () => ({
   getOriginalPrintSource: () => ({ format: 'docx', bytes: Uint8Array.of(1) }),
   currentPrintSource: () => ({ format: 'docx', bytes: Uint8Array.of(1) }),
+}));
+vi.mock('../printExport', () => ({
   openPrintLayout: vi.fn(),
 }));
 vi.mock('../layoutComparison', async importOriginal => ({
