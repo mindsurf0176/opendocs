@@ -490,8 +490,23 @@ export async function patchRichDocumentInPlace(
   return { bytes: result.bytes, log: result.log, ops };
 }
 
+const inFlightPrepare = new WeakMap<
+  RichDocumentModel,
+  { baseline: RichBaselineSnapshot | undefined; promise: Promise<RichInPlacePatchResult | null> }
+>();
+
 /** One path for original-layout preview, autosave, explicit save and validation. */
-export async function prepareOriginal(model: RichDocumentModel, baseline = model.originalBaseline):Promise<RichInPlacePatchResult|null> {
+export function prepareOriginal(model: RichDocumentModel, baseline = model.originalBaseline): Promise<RichInPlacePatchResult | null> {
+  const active = inFlightPrepare.get(model);
+  if (active && active.baseline === baseline) return active.promise;
+  const promise = prepareOriginalImpl(model, baseline).finally(() => {
+    if (inFlightPrepare.get(model)?.promise === promise) inFlightPrepare.delete(model);
+  });
+  inFlightPrepare.set(model, { baseline, promise });
+  return promise;
+}
+
+async function prepareOriginalImpl(model: RichDocumentModel, baseline = model.originalBaseline):Promise<RichInPlacePatchResult|null> {
   const {originalFormat: format,originalBytes} = model;
   if (!originalBytes || !baseline) return null;
   const locked = model.formMode || model.layoutLocked;

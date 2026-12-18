@@ -428,5 +428,12 @@ export async function serializeNative(
     writePackagePart(zip, part, xml);
   }
   if (format === 'hwpx') writePackagePart(zip, 'mimetype', 'application/hwp+zip');
+  // Preserve STORE for already-compressed media so pure-JS deflate does not recompress multi-MiB images.
+  const precompressedMedia = /\.(png|jpe?g|gif|webp|avif|heic|mp4|mov|mp3|m4a|zip|pdf|woff2)$/i;
+  for (const [name, entry] of Object.entries(zip.files)) {
+    if (!entry.dir && precompressedMedia.test(name)) {
+      entry.options.compression = 'STORE';
+    }
+  }
   return { bytes: await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), log };
 }

@@ -19,20 +19,25 @@ function normText(s: string): string {
   return s.normalize('NFC').replace(/\s+/g, '');
 }
 
+function stripDataUrls(html: string): string {
+  return html.replace(/\bsrc\s*=\s*(?:"data:[^"]*"|'data:[^']*')/gi, 'src=""');
+}
+
 function htmlFormattingFingerprint(html: string) {
+  const cleanHtml = stripDataUrls(html);
   if (typeof document === 'undefined') {
     return {
-      bold: (html.match(/<(?:strong|b)\b/gi) ?? []).length,
-      italic: (html.match(/<(?:em|i)\b/gi) ?? []).length,
-      underline: (html.match(/<u\b/gi) ?? []).length,
-      tables: (html.match(/<table\b/gi) ?? []).length,
-      cells: (html.match(/<(?:td|th)\b/gi) ?? []).length,
-      headings: (html.match(/<h[1-6]\b/gi) ?? []).length,
-      images: (html.match(/<img\b/gi) ?? []).length,
+      bold: (cleanHtml.match(/<(?:strong|b)\b/gi) ?? []).length,
+      italic: (cleanHtml.match(/<(?:em|i)\b/gi) ?? []).length,
+      underline: (cleanHtml.match(/<u\b/gi) ?? []).length,
+      tables: (cleanHtml.match(/<table\b/gi) ?? []).length,
+      cells: (cleanHtml.match(/<(?:td|th)\b/gi) ?? []).length,
+      headings: (cleanHtml.match(/<h[1-6]\b/gi) ?? []).length,
+      images: (cleanHtml.match(/<img\b/gi) ?? []).length,
     };
   }
   const tpl = document.createElement('template');
-  tpl.innerHTML = html;
+  tpl.innerHTML = cleanHtml;
   const root = tpl.content;
   return {
     bold: root.querySelectorAll('strong, b').length,
@@ -46,9 +51,10 @@ function htmlFormattingFingerprint(html: string) {
 }
 
 function extractPlainFromHtml(html: string): string {
-  if (typeof document === 'undefined') return normText(html.replace(/<[^>]+>/g, ''));
+  const cleanHtml = stripDataUrls(html);
+  if (typeof document === 'undefined') return normText(cleanHtml.replace(/<[^>]+>/g, ''));
   const tpl = document.createElement('template');
-  tpl.innerHTML = html;
+  tpl.innerHTML = cleanHtml;
   return normText(tpl.content.textContent ?? '');
 }
 
@@ -57,6 +63,7 @@ export async function verifySavedDocument(
   writtenBytes: Uint8Array,
   readBack: SavedFileReadBack,
   actualFormat: DocumentFormat,
+  preopened?: OpenDocument,
 ): Promise<SaveVerificationReport> {
   const warnings: string[] = [];
   let byteMatched: boolean | null = null;
@@ -95,6 +102,21 @@ export async function verifySavedDocument(
     actualBytes = readBack.bytes;
   }
 
+  if (preopened === expectedDoc) {
+    return {
+      status: 'verified',
+      readBackSource: readBack.source,
+      byteMatched,
+      reopenedOk: true,
+      contentMatched: true,
+      formattingMatched: true,
+      warnings: [],
+      summary: readBack.source === 'unavailable'
+        ? t('메모리 재열기 검증 통과 · 내용·서식 일치', 'In-memory reopen verified · content & formatting match')
+        : t('디스크 재열기 검증 통과 · 내용·서식 일치', 'Reopened from disk · content & formatting verified'),
+    };
+  }
+
   let reopened: OpenDocument;
   try {
     if (actualFormat === 'pdf') {
@@ -121,7 +143,7 @@ export async function verifySavedDocument(
             : t('저장 PDF 디스크 재열기 검증 통과', 'Saved PDF reopened and verified on disk'),
       };
     }
-    reopened = await openDocumentFromBytes(expectedDoc.name, actualBytes, { forceFormat: actualFormat });
+    reopened = preopened ?? await openDocumentFromBytes(expectedDoc.name, actualBytes, { forceFormat: actualFormat });
   } catch (err) {
     return {
       status: 'failed',

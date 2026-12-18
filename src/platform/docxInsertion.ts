@@ -63,7 +63,7 @@ async function measureCopy(bytes: Uint8Array, signal: AbortSignal) {
   }
   if (!keys.size || signal.aborted) return;
   writePackagePart(zip, part, serializeXmlDoc(xml));
-  const data = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }, () => {
+  const data = await zip.generateAsync({ type: 'uint8array', compression: 'STORE' }, () => {
     if (signal.aborted) throw signal.reason ?? new Error('Measurement cancelled');
   });
   return { data, keys };

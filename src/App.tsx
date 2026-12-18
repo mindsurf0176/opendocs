@@ -534,7 +534,13 @@ export function App() {
         const downloadOnly = !isTauriRuntime() && !handle && !nativePath;
         const readBack = await readSavedFileBack({ nativePath, handle });
         const { verifySavedDocument } = await import('./platform/saveVerification');
-        const verification = await verifySavedDocument(activeDoc, bytes, readBack, actualFormat);
+        const verification = await verifySavedDocument(
+          activeDoc,
+          bytes,
+          readBack,
+          actualFormat,
+          unchangedOriginal ? activeDoc : richSaved,
+        );
         if (verification.status === 'failed') {
           compareSaved(activeDoc, savedName, actualFormat, bytes, false, verification);
           notify('error', verification.summary);

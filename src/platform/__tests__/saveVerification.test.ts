@@ -47,4 +47,51 @@ describe('save read-back & reopen verification', () => {
     expect(report.contentMatched).toBe(true);
     expect(report.formattingMatched).toBe(true);
   });
+
+  it('still fails on disk checksum mismatch even when preopened matches expectedDoc', async () => {
+    const bytes = await serializeDocx('<p>원본</p>');
+    const doc = await openDocumentFromBytes('report.docx', bytes);
+    const corrupted = Uint8Array.from(bytes);
+    corrupted[corrupted.length - 1] ^= 0xff;
+    const report = await verifySavedDocument(doc, bytes, { source: 'disk', bytes: corrupted }, 'docx', doc);
+    expect(report.status).toBe('failed');
+    expect(report.byteMatched).toBe(false);
+    expect(report.reopenedOk).toBe(false);
+  });
+
+  it('verifies preopened doc without re-parsing and strips large data URLs during HTML fingerprinting', async () => {
+    const bytes = await serializeDocx('<p>원본</p>');
+    const doc = await openDocumentFromBytes('report.docx', bytes);
+    const unchangedReport = await verifySavedDocument(doc, bytes, { source: 'disk', bytes: Uint8Array.from(bytes) }, 'docx', doc);
+    expect(unchangedReport.status).toBe('verified');
+    expect(unchangedReport.reopenedOk).toBe(true);
+
+    const largeBase64 = 'A'.repeat(64 * 1024);
+    const imgDocA = {
+      ...doc,
+      payload: {
+        kind: 'rich' as const,
+        data: {
+          html: `<h1>제목</h1><p><strong>중요</strong> 본문</p><img src="data:image/png;base64,${largeBase64}">`,
+          warnings: [],
+          originalFormat: 'docx' as const,
+        },
+      },
+    };
+    const imgDocB = {
+      ...doc,
+      payload: {
+        kind: 'rich' as const,
+        data: {
+          html: `<h1>제목</h1><p><strong>중요</strong> 본문</p><img src='data:image/png;base64,${largeBase64}'>`,
+          warnings: [],
+          originalFormat: 'docx' as const,
+        },
+      },
+    };
+    const preopenedReport = await verifySavedDocument(imgDocA, bytes, { source: 'unavailable' }, 'docx', imgDocB);
+    expect(preopenedReport.status).toBe('verified');
+    expect(preopenedReport.contentMatched).toBe(true);
+    expect(preopenedReport.formattingMatched).toBe(true);
+  });
 });
