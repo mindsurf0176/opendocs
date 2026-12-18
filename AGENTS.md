@@ -20,8 +20,11 @@ node dist-cli/opendocs.mjs search budget.xlsx "클라우드"
 node dist-cli/opendocs.mjs edit report.hwpx --ops '[{"op":"set_table_cell","tableIndex":0,"row":1,"col":2,"text":"완료"}]' --dry-run
 node dist-cli/opendocs.mjs rollback report.hwpx
 node dist-cli/opendocs.mjs convert legacy.hwp modern.hwpx
-node dist-cli/opendocs.mjs pdf-merge merged.pdf part1.pdf part2.pdf
+node dist-cli/opendocs.mjs pdf-merge merged.pdf part1.pdf part2.pdf --mixed
 node dist-cli/opendocs.mjs pdf-split merged.pdf --pages "1-2" --out extract.pdf
+node dist-cli/opendocs.mjs pdf-compress merged.pdf --out compact.pdf --preset balanced
+node dist-cli/opendocs.mjs batch-convert --out-dir ./out report.hwpx draft.docx
+node dist-cli/opendocs.mjs pdf-redact report.pdf --out redacted.pdf --categories rrn,phone,email --dry-run
 node dist-cli/opendocs.mjs diff before.docx after.docx
 node dist-cli/opendocs.mjs validate report.hwpx
 ```

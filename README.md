@@ -30,7 +30,7 @@ OpenDocs lets you edit a paragraph on a page, update a spreadsheet, present slid
 | Word / Hangul | `.docx`, `.hwpx` (KS X 6101), `.hwp` (5.x) | Edit in the original layout using @silurus/ooxml or @rhwp/core. Fill table cells, work with mixed text styles, and print with the original paper size. Supported HWP files save directly as HWP. Unsupported binary documents open read-only. |
 | Spreadsheets | `.xlsx`, `.ods` (read → `.xlsx`), `.csv`, `.tsv` | Opens directly in **Original layout** (`원본 양식`) live cell/formula editing (`XlsxWysiwygOverlay`) with undo/redo, cross-sheet formulas (`SUMIFS`, `COUNTIFS`, `INDEX`/`MATCH`, `IFNA`, etc.), source-preserving XML saves, and an optional structural/formatting editor (`서식·구조 편집`) for styling, merges, row/col insert & delete, and top-row freeze; legacy `.xls` is not supported |
 | Presentations | `.pptx` | Opens directly in **Original layout** (`원본 양식`) live slide/table/speaker-note editing powered by `@silurus/ooxml` (MIT, Rust/WASM) with targeted XML patching, undo/redo sync, fullscreen slideshow presentation mode, and optional structural editing (`구조 편집`) |
-| PDF | `.pdf` | HiDPI viewing, sidebar page thumbnails, draggable/selectable/resizable annotations (`signature`, `whiteout`, `highlight`, text/pen/note, signature pad & stamp upload), rotate/reorder/blank page/merge/page-range extract |
+| PDF | `.pdf` | HiDPI viewing, glyph-metric & rotated/vertical/RTL search highlights, permanent PII redaction (`RRN`/phone/email/card/bizno/account + custom terms), lossless/balanced/compact compression, sidebar page thumbnails, draggable/selectable/resizable annotations (`signature`, `whiteout`, `highlight`, text/pen/note, signature pad & stamp upload), rotate/reorder/blank page/merge/page-range extract |
 | Text / Code | `.md`, `.txt`, `.json`, `.yaml`, HTML/CSS/JS/TS/Python/XML | CodeMirror 6 editor with Markdown split preview; JSON object arrays convert to `.xlsx`/`.csv` |
 
 For DOCX, HWPX, XLSX, and PPTX, files open directly in **Original layout** live WYSIWYG editing so text, table cells, formulas, headers/footers, and speaker notes are edited right over the authored layout while preserving untouched styles, masters, drawings, and XML parts on save. Missing local fonts or unsupported complex objects can still render differently from desktop Office or Hancom Office.
@@ -45,7 +45,7 @@ For DOCX, HWPX, XLSX, and PPTX, files open directly in **Original layout** live 
   - **Markdown / Text / JSON** → `.docx`, `.hwpx`, `.pdf`, `.html`, `.md`, `.txt`, plus `.xlsx`/`.csv` for JSON object arrays
   - PDF export embeds local Unicode/Korean TTF/OTF fonts in CLI/MCP via `@pdf-lib/fontkit` (or renders HiDPI pages in browsers) so CJK text exports without encoding failures.
 - **Print Preview & Settings (`Cmd/Ctrl+P`)**:
-  - **Compare layouts** (`양식 비교`) renders your pending changes and the last saved HWP, HWPX, DOCX, XLSX, PPTX or PDF on this device. Scan all pages, jump to a changed page, then use the arrows to zoom in on individual changes. Switch between both versions and the red pixel overlay. To compare with a reference PDF, choose **Original app output** in the print dialog and select **Compare with OpenDocs**. [Comparison limits](docs/layout-qa.md#기기에서-양식-비교)
+  - **Compare layouts** (`양식 비교`) renders your pending changes and the last saved HWP, HWPX, DOCX, XLSX, PPTX or PDF on this device, classifying per-glyph position shifts, table boundary deltas, and object moves. Inspect pages with the interactive curtain slider, synchronized side-by-side panes, opacity/diff overlay, and continuous zoom. To compare with a reference PDF, choose **Original app output** in the print dialog and select **Compare with OpenDocs**. [Comparison limits](docs/layout-qa.md#기기에서-양식-비교)
   - **Original app output** (`원본 앱 출력`) previews a PDF from Word, Excel, PowerPoint or Hancom Hangul. The standard Mac build can use installed Microsoft Office apps or LibreOffice. Windows can invoke desktop Office or Hangul. On iPhone and hosts without automation, open a PDF or a ZIP containing the PDF and document hashes. [Setup and limits](docs/layout-qa.md#원본-앱-출력)
   - **Pin full output** keeps the linked PDF beside the editor on Mac. On iPhone switch between the editor and the output. Editing invalidates the link until the bytes match or a new output is provided. In **Compare outputs**, draw rectangles around intentional changes to count differences outside them.
   - **Original layout** (`원본 양식`) prints the last saved file. DOCX keeps its page sizes, margins, and page breaks; PPTX prints one slide per page at the original size, including supported masters and charts. If original rendering fails, review and confirm the editor-content preview before printing.
@@ -59,7 +59,7 @@ For DOCX, HWPX, XLSX, and PPTX, files open directly in **Original layout** live 
 
 OpenDocs periodically saves drafts during continuous typing. On macOS the window stays open if a pending draft cannot be saved. On iPhone, for files up to 64 MiB opened directly in a writable format, choose **원본 선택 후 저장** and reselect the original in Files. OpenDocs checks its name and SHA-256 against the last known contents before writing. **사본 저장** offers a new name and keeps the current edits in the tab.
 
-Each open document has a draft queue. Switching tabs and hiding the app request a checkpoint. **임시 저장됨** confirms the local recovery copy. Use **Save** to write a file. A forced shutdown before the transaction commits can still lose the last edits.
+Each open document has a draft queue and remembers per-document view state (zoom, view mode, scroll position, and full selection) across sessions. After local writes, OpenDocs performs read-back SHA-256 and `openDocumentFromBytes` validation before clearing the dirty state. Switching tabs and hiding the app request a checkpoint. **임시 저장됨** confirms the local recovery copy. Use **Save** to write a file. A forced shutdown before the transaction commits can still lose the last edits.
 
 Open **Recent documents** on the home screen and choose **복구** to reopen a draft. The history button opens any of up to five earlier versions as a separate copy. Recent settings can hide names or expire closed, saved records after 7, 30 or 90 days. Records stay on the device until deleted by default. Removing a record also removes its recovery data.
 
@@ -73,7 +73,9 @@ The all-page comparison runs at up to 144 dpi. A second pass checks the edit and
 
 The default reference is the OpenDocs print layout. Pin a linked full PDF and use **Edit on output** (`출력 위 편집`) to compare two outputs from the same application. Zero changed pixels outside the selection refers to the last edit, renderer and comparison resolution. [Verification steps and limits](docs/layout-qa.md#정밀-편집)
 
-To restore a missing font in an Office or Hangul file, open **Document fonts** (`문서 글꼴`) in the sidebar and add a TTF or OTF file. OpenDocs stores these files on this device and leaves the original font names in your document.
+To restore or preview a missing font in an Office or Hangul file, open **Document fonts** (`문서 글꼴`) in the sidebar and add a TTF or OTF file, or compare original vs. substitute fonts side-by-side or overlaid without altering the saved document. OpenDocs stores font files on this device and leaves the original font names in your document.
+
+**Smart form & Submission helper**: Group-based **Smart form** (`스마트 양식`) batch-fills repeated fields (name, contact, address, etc.) in one undo step with optional device memory excluding sensitive IDs/bank numbers, while the non-blocking docked **Submission helper** (`제출 전 검사`) stays open during edits and categorizes blanks, signatures, clipping/layout deltas, and save readiness with one-click jumps. Batch workflows (**Batch** / `일괄 처리`) sequentially run PDF conversion, mixed-format merging, compression presets, and multi-document printing; on macOS, native **Recent documents**, Finder Services, Quick Look previews (including `OpenDocsQuickLook.appex` for `.hwp`/`.hwpx`), and PDFKit batch print are integrated into the menu bar.
 
 **Lock layout** (`원본 고정`) is on by default for existing DOCX, HWPX, HWP, XLSX, PPTX and PDF files. The lock button lets you opt into layout changes. In PDF, choose **Edit original** (`원본 편집`) for supported single-line text in standard fonts, solid color paths and form fields. Supported single-line PDF fields can display Korean using a bundled font subset. Printing an edited PDF keeps its page sizes by default. Scanned images and unsupported font encodings need a different workflow. A PDF overlay leaves the underlying content in the file.
 
@@ -123,11 +125,15 @@ node dist-cli/opendocs.mjs search budget.xlsx "cloud"
 node dist-cli/opendocs.mjs edit budget.xlsx --ops '[{"op":"set_cell","cell":"B3","value":"20"}]' --dry-run
 node dist-cli/opendocs.mjs rollback budget.xlsx
 node dist-cli/opendocs.mjs convert legacy.hwp modern.hwpx
+node dist-cli/opendocs.mjs pdf-merge merged.pdf doc1.docx sheet.xlsx --mixed
+node dist-cli/opendocs.mjs pdf-compress merged.pdf --out compact.pdf --preset balanced
+node dist-cli/opendocs.mjs pdf-redact report.pdf --out clean.pdf --categories rrn,phone,email
+node dist-cli/opendocs.mjs batch-convert --out-dir ./pdf-out a.hwpx b.docx
 node dist-cli/opendocs.mjs diff before.docx after.docx
 node dist-cli/opendocs.mjs validate report.hwpx
 ```
 
-### MCP Server (11 Tools)
+### MCP Server (14 Tools)
 
 Connect OpenDocs to any MCP-compatible AI client (Claude Desktop, Codex, Cursor, etc.):
 
@@ -142,7 +148,7 @@ Connect OpenDocs to any MCP-compatible AI client (Claude Desktop, Codex, Cursor,
 }
 ```
 
-Tools: `opendocs_inspect`, `opendocs_read`, `opendocs_search`, `opendocs_edit`, `opendocs_create`, `opendocs_convert`, `opendocs_diff`, `opendocs_validate`, `opendocs_pdf_merge`, `opendocs_pdf_split`, `opendocs_rollback`. See [docs/agent-guide.md](docs/agent-guide.md) and [AGENTS.md](AGENTS.md) for full operation schemas and the `window.__OPENDOCS_AGENT__` browser bridge.
+Tools: `opendocs_inspect`, `opendocs_read`, `opendocs_search`, `opendocs_edit`, `opendocs_create`, `opendocs_convert`, `opendocs_diff`, `opendocs_validate`, `opendocs_pdf_merge`, `opendocs_pdf_compress`, `opendocs_batch_convert`, `opendocs_pdf_split`, `opendocs_pdf_redact`, `opendocs_rollback`. See [docs/agent-guide.md](docs/agent-guide.md) and [AGENTS.md](AGENTS.md) for full operation schemas and the `window.__OPENDOCS_AGENT__` browser bridge.
 
 ## Distribution & Open Core Model
 

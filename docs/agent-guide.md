@@ -6,7 +6,7 @@ OpenDocs exposes three agent-native surfaces backed by the exact same offline fo
 2. **MCP Stdio Server**: `node dist-cli/opendocs.mjs mcp`
 3. **Live Browser/Tauri Automation Bridge**: `window.__OPENDOCS_AGENT__`
 
-## MCP Tools (11)
+## MCP Tools (14)
 
 | Tool | Purpose |
 | --- | --- |
@@ -18,8 +18,11 @@ OpenDocs exposes three agent-native surfaces backed by the exact same offline fo
 | `opendocs_convert` | Universal offline conversion across rich docs (`.docx`/`.hwpx`/`.hwp` -> `.docx`/`.hwpx`/`.pdf`/`.md`/`.html`/`.txt`), spreadsheets (`.xlsx`/`.ods`/`.csv` -> `.xlsx`/`.csv`/`.pdf`/`.md`/`.html`/`.json`/`.docx`/`.hwpx`), presentations (`.pptx` -> `.pdf`/`.md`/`.html`/`.docx`/`.hwpx`), PDF (`.pdf` -> `.md`/`.txt`/`.docx`/`.hwpx` text extraction), and Markdown/Text/JSON (`json` row arrays -> `.xlsx`/`.csv`) |
 | `opendocs_diff` | Semantic diff between two document files (including PDF text) |
 | `opendocs_validate` | Package/archive integrity (DOCX/HWPX/XLSX) + XLSX formula error check + PDF loadability + JSON syntax check |
-| `opendocs_pdf_merge` | Merge multiple PDF files into one |
+| `opendocs_pdf_merge` | Merge multiple PDF files (or mixed Office/Hangul/Markdown/PDF documents when `allowMixed` is `true`) into a single PDF |
+| `opendocs_pdf_compress` | Compress a PDF locally using `lossless`, `balanced`, or `compact` presets |
+| `opendocs_batch_convert` | Sequentially convert multiple documents to PDF in an output directory |
 | `opendocs_pdf_split` | Extract specific 1-based pages (e.g. `"1-2,4"`) into a new PDF |
+| `opendocs_pdf_redact` | Detect PII (`rrn`, `phone`, `email`, `card`, `bizno`, `account`, custom terms) and permanently redact matching pages (`dryRun` supported) |
 | `opendocs_rollback` | Restore a document from its automatic `.opendocs-history` backup snapshot |
 
 ## Declarative Patch Operations (`AgentPatchOp`)
@@ -89,6 +92,15 @@ Read `summary.editable` and `summary.revision`. Use the exact target and current
 - `{ "op": "pdf_rotate_page", "page": 1, "degrees": 90 }`
 - `{ "op": "pdf_insert_blank_page", "afterPage": 1 }`
 - `{ "op": "pdf_delete_page", "page": 2 }`
+
+Batch, compression, and permanent PII redaction CLI commands:
+
+```bash
+node dist-cli/opendocs.mjs pdf-merge out.pdf report.docx notice.hwpx appendix.pdf --mixed
+node dist-cli/opendocs.mjs pdf-compress in.pdf --out small.pdf --preset balanced
+node dist-cli/opendocs.mjs batch-convert --out-dir ./pdf-out a.docx b.hwpx c.xlsx
+node dist-cli/opendocs.mjs pdf-redact in.pdf --out clean.pdf --categories rrn,phone,email --match "홍길동" --dry-run
+```
 
 ### Text / Markdown / JSON / Code
 - `{ "op": "replace_text", "find": "foo", "replace": "bar" }`

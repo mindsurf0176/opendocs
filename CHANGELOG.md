@@ -4,6 +4,43 @@ All notable changes to OpenDocs will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-18
+
+### Added
+
+- Per-glyph/cluster position comparison (`charBoxes`), table/cell boundary classification, image/object shift detection, interactive curtain slider, synchronized side-by-side comparison, opacity/diff overlay, and continuous zoom in `LayoutComparison`.
+- Live substitute font comparison modal (side-by-side & overlay with editable sample and metric deltas) plus non-destructive session preview font switching and inline missing-font banners on Word and Excel layouts.
+- Post-save read-back byte/SHA-256 verification and automatic `openDocumentFromBytes` reopen validation before clearing dirty state.
+- Permanent PDF PII detection & irreversible pixel-rasterized redaction panel (`RRN`, phone, email, card, bizno, account, custom terms) with metadata scrubbing and reopen leak check, plus `pdf-redact` CLI and MCP tool.
+- Smart form canonical group batch filling ("Fill all" in one undo step), local quick-fill profile (excluding high-risk IDs/bank info), spreadsheet/AcroForm smart fill, non-blocking docked Submission Helper with categories and stepper, sequential batch processor (`convert-pdf`, `merge-pdf --mixed`, `compress-pdf`, `batch-print`), and per-document view state restoration (`zoom`, `viewMode`, scroll, full selection).
+- macOS native menu bar with recent documents submenu, `NSDocumentController` recents, Finder Services, Quick Look `QLPreviewPanel` + HWP/HWPX Quick Look preview extension (`OpenDocsQuickLook.appex`), and PDFKit batch print.
+
+### Changed
+
+- PDF text box measurement incorporates shear matrices, ascent/descent metrics, rotated text deduplication across arbitrary angles, vertical (`ttb`) angle offset, RTL highlight mirroring, and operator-list glyph advance maps.
+- Scan OCR preprocesses with adaptive Bradley-Roth thresholding, shadow illumination flattening, unsharp sharpening, 2x upscaling for low-res scans, ±15° deskew estimation, offline vertical column segmentation, PNG input, 300 DPI hints, and <25% artifact filtering.
+- Memory lifecycle hardens PDF/office/canvas/history/print-iframe disposal and caps undo snapshots at 64 MiB (keeping at least 5 undo states).
+- Mobile keyboard detection tracks per-orientation viewport height baseline to auto-collapse surrounding bars during keyboard input with a focus-preserving toggle.
+
+## [0.4.0] - 2026-12-18
+
+### Added
+
+- PDF search shows matches by page with surrounding text. Selecting a match brings it into view.
+- Scan copies can correct rotation and skew when the page has enough text and the direction is clear.
+- Layout comparisons flag possible font changes, reflow and text moving between pages. Version and external-file comparisons highlight the changed part of long passages.
+
+### Changed
+
+- Quick tools adapt to phone rotation and narrow tablet windows. PDF pages fit narrow screens and the page strip leaves more room for reading.
+- Word and Hangul support page-number navigation and more precise selection in tables. Idle background views release rendering resources.
+
+### Fixed
+
+- A failed layout preview pauses in-place editing and leaves the text available for correction.
+- Draft saves retry transient interruptions twice and stop when a newer edit supersedes the failed revision.
+- Opening incomplete document packages reports missing content instead of creating an empty document. OCR export filters overlapping text split across multiple fragments.
+
 ## [0.2.0] - 2026-12-16
 
 - Navigate Hangul and Word fields above the mobile keyboard, magnify the caret context and commit composition on Done. Keep tap positions stable while zooming and verify merged blank cells in large Word forms.
