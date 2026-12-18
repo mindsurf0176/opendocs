@@ -4,10 +4,10 @@
   </a>
   <p><strong>Edit Hangul, Office and PDF files on your device. No uploads required.</strong></p>
   <p>
-    <strong>Downloads · v0.2.0</strong> &nbsp; <a href="https://github.com/mindsurf0176/opendocs/releases/tag/v0.2.0">All files</a><br>
-    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.2.0/OpenDocs_0.2.0_universal.dmg">macOS (DMG)</a> &nbsp;·&nbsp;
-    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.2.0/OpenDocs_0.2.0_x64-setup.exe" title="Windows x64 · Unsigned">Windows (EXE)</a> &nbsp;·&nbsp;
-    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.2.0/OpenDocs_0.2.0_amd64.AppImage" title="Linux x86-64 AppImage">Linux</a>
+    <strong>Downloads · v0.5.0</strong> &nbsp; <a href="https://github.com/mindsurf0176/opendocs/releases/tag/v0.5.0">All files</a><br>
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_universal.dmg">macOS (DMG)</a> &nbsp;·&nbsp;
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_x64-setup.exe" title="Windows x64 · Unsigned">Windows (EXE)</a> &nbsp;·&nbsp;
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_amd64.AppImage" title="Linux x86-64 AppImage">Linux</a>
   </p>
   <p>
     <a href="README.ko.md">한국어</a> &nbsp;·&nbsp;
