@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSCameraUsageDescription</key>
+  <string>문서 스캔 및 사진 OCR을 위해 카메라로 문서를 촬영합니다.</string>
+  <key>NSPhotoLibraryUsageDescription</key>
+  <string>사진 OCR 및 문서 이미지 삽입을 위해 사진 보관함에서 이미지를 불러옵니다.</string>
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>스캔하거나 변환한 이미지를 사진 보관함에 저장할 때 사용합니다.</string>
+</dict>
+</plist>

@@ -29,7 +29,8 @@
     "targets": "all",
     "macOS": {
       "minimumSystemVersion": "12.0",
-      "entitlements": "Entitlements.desktop.plist"
+      "entitlements": "Entitlements.desktop.plist",
+      "infoPlist": "Info.macos.plist"
     },
     "icon": [
       "icons/32x32.png",

@@ -20,15 +20,15 @@ private func image(_ encoded: String, maxEdge: Int) throws -> CGImage {
         let source = CGImageSourceCreateWithData(data as CFData, nil),
         let type = CGImageSourceGetType(source),
         ["public.jpeg", "public.png", "public.heic", "public.heif"].contains(type as String),
-        let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-        let w = info[kCGImagePropertyPixelWidth] as? Int,
-        let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 else { throw ScanFailure.invalid }
+        let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+        let w = (info[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
+        let h = (info[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue, w > 0, h > 0 else { throw ScanFailure.invalid }
   guard max(w,h) <= 16000, w*h <= 50000000 else { throw ScanFailure.limit }
-  let options: [CFString: Any] = [
-    kCGImageSourceCreateThumbnailFromImageAlways: true,
-    kCGImageSourceCreateThumbnailWithTransform: true,
-    kCGImageSourceThumbnailMaxPixelSize: maxEdge,
-    kCGImageSourceShouldCacheImmediately: true
+  let options: [String: Any] = [
+    kCGImageSourceCreateThumbnailFromImageAlways as String: true,
+    kCGImageSourceCreateThumbnailWithTransform as String: true,
+    kCGImageSourceThumbnailMaxPixelSize as String: maxEdge,
+    kCGImageSourceShouldCacheImmediately as String: true
   ]
   guard let result = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
   else { throw ScanFailure.invalid }
@@ -40,7 +40,7 @@ private func photo(_ payload: String) throws -> String {
   let bytes = NSMutableData()
   guard let dest = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil)
   else { throw ScanFailure.invalid }
-  CGImageDestinationAddImage(dest, pixels, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
+  CGImageDestinationAddImage(dest, pixels, [kCGImageDestinationLossyCompressionQuality as String: 0.92] as CFDictionary)
   guard CGImageDestinationFinalize(dest), bytes.length <= 8 * 1024 * 1024 else { throw ScanFailure.limit }
   return bytes.base64EncodedString()
 }
@@ -76,8 +76,13 @@ private func recognize(_ payload: String, id: String) throws -> [[String: Any]] 
     if box.isEmpty || candidate.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
     guard candidate.string.utf16.count <= 512 else { throw ScanFailure.limit }
     // Vision's origin is bottom-left. PDF.js viewports start at top-left.
-    lines.append(["text": candidate.string, "x": box.minX, "y": 1-box.maxY,
-                  "w": box.width, "h": box.height])
+    lines.append([
+      "text": candidate.string,
+      "x": Double(box.minX),
+      "y": Double(1 - box.maxY),
+      "w": Double(box.width),
+      "h": Double(box.height)
+    ])
   }
   return lines
 }
@@ -100,15 +105,15 @@ private func signatures(_ action: String, _ name: String, _ payload: String) thr
   #else
   let protectedStore = true
   #endif
-  var query: [CFString: Any] = [
-    kSecClass: kSecClassGenericPassword,
-    kSecAttrService: "OpenDocs.signatures.v1",
-    kSecAttrAccount: "local",
-    kSecAttrSynchronizable: false
+  var query: [String: Any] = [
+    kSecClass as String: kSecClassGenericPassword,
+    kSecAttrService as String: "OpenDocs.signatures.v1",
+    kSecAttrAccount as String: "local",
+    kSecAttrSynchronizable as String: false
   ]
-  if protectedStore { query[kSecUseDataProtectionKeychain] = true }
+  if protectedStore { query[kSecUseDataProtectionKeychain as String] = true }
   var read = query
-  read[kSecReturnData] = true
+  read[kSecReturnData as String] = true
   var result: CFTypeRef?
   let status = SecItemCopyMatching(read as CFDictionary, &result)
   var items: [Signature] = []
@@ -140,11 +145,11 @@ private func signatures(_ action: String, _ name: String, _ payload: String) thr
     let data = try JSONEncoder().encode(items)
     if status == errSecItemNotFound {
       var add = query
-      if protectedStore { add[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly }
-      add[kSecValueData] = data
+      if protectedStore { add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly }
+      add[kSecValueData as String] = data
       written = SecItemAdd(add as CFDictionary, nil)
     } else {
-      written = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
+      written = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
     }
   }
   guard written == errSecSuccess else { throw ScanFailure.unavailable }
