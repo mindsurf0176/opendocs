@@ -1,4 +1,5 @@
 import { parsePackageXml, serializeXmlDoc, writePackagePart } from './packageXml';
+import { patchZipPartsNative, type NativeZipPartUpdate } from '../platform/nativeZip';
 import JSZip from 'jszip';
 import type { RichBaselineSnapshot, RichDocumentModel } from '../types/document';
 import { advanceRevision, checkRange, revisionOf, type NativeRich, type RunStyle } from './nativeRich';
@@ -421,13 +422,23 @@ export async function serializeNative(
       props.append(spacing);
     }
   }
+  const nativeUpdates: NativeZipPartUpdate[] = [];
+  const encoder = new TextEncoder();
   for (const part of changed) {
     const xml = serializeXmlDoc(documents.get(part)!);
     if (new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagName('parsererror').length)
       throw Error('저장 XML 오류: ' + part);
     writePackagePart(zip, part, xml);
+    nativeUpdates.push({ path: part, data: encoder.encode(xml), store: false });
   }
-  if (format === 'hwpx') writePackagePart(zip, 'mimetype', 'application/hwp+zip');
+  if (format === 'hwpx') {
+    writePackagePart(zip, 'mimetype', 'application/hwp+zip');
+    nativeUpdates.push({ path: 'mimetype', data: encoder.encode('application/hwp+zip'), store: true });
+  }
+  const nativeBytes = await patchZipPartsNative(bytes, nativeUpdates);
+  if (nativeBytes) {
+    return { bytes: nativeBytes, log };
+  }
   // Preserve STORE for already-compressed media so pure-JS deflate does not recompress multi-MiB images.
   const precompressedMedia = /\.(png|jpe?g|gif|webp|avif|heic|mp4|mov|mp3|m4a|zip|pdf|woff2)$/i;
   for (const [name, entry] of Object.entries(zip.files)) {

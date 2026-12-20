@@ -40,6 +40,7 @@
     "build:mobile-store": "VITE_OPENDOCS_EDITION=mobile-store pnpm build",
     "build:mas": "pnpm tauri build --config src-tauri/tauri.mas.conf.json --bundles app",
     "build:cli": "vite build --config vite.cli.config.ts && chmod +x dist-cli/opendocs.mjs",
+    "pack:cli": "pnpm build:cli && node scripts/stage-npm-cli.mjs",
     "opendocs": "node dist-cli/opendocs.mjs",
     "preview": "vite preview",
     "test": "vitest run",

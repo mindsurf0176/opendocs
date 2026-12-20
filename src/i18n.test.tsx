@@ -38,7 +38,7 @@ it('restores an explicit choice and handles unavailable storage', async () => {
 
 it('updates both home layouts and follows system changes without replacing inputs or touching recents', async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const { useLocale } = await import('./i18n');
+  const { useLocale } = await import('./hooks/useLocale');
   const { WelcomeView } = await import('./components/WelcomeView');
   const { FindBar } = await import('./components/FindBar');
   const action = vi.fn();

@@ -12,9 +12,9 @@ on:
         required: false
         default: 'CN=00000000-0000-0000-0000-000000000000'
       version:
-        description: '4-part MSIX version (e.g. 0.1.0.0)'
+        description: '4-part MSIX version (e.g. 0.5.0.0)'
         required: false
-        default: '0.1.0.0'
+        default: '0.5.0.0'
 
 jobs:
   build-windows-msix:
@@ -47,7 +47,7 @@ jobs:
           $manifest = Get-Content "src-tauri\msix\AppxManifest.xml" -Raw
           $manifest = $manifest.Replace("__MSSTORE_IDENTITY_NAME__", "${{ inputs.msstore_identity_name }}")
           $manifest = $manifest.Replace("__MSSTORE_PUBLISHER__", "${{ inputs.msstore_publisher }}")
-          $manifest = $manifest.Replace('Version="0.1.0.0"', 'Version="${{ inputs.version }}"')
+          $manifest = $manifest -creplace '(<Identity\b[^>]*?\s)Version="[^"]+"', ('${1}Version="' + "${{ inputs.version }}" + '"')
           Set-Content -Path "$stage\AppxManifest.xml" -Value $manifest -Encoding UTF8
           $makeappx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" | Select-Object -Last 1 -ExpandProperty FullName
           if (-not $makeappx) { throw "makeappx.exe not found" }
@@ -68,14 +68,28 @@ jobs:
         with:
           node-version: 20
           cache: pnpm
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK and NDK
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMGR="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "$SDKMGR" ]; then
+            echo "sdkmanager not found under $SDK_ROOT/cmdline-tools" >&2
+            exit 1
+          fi
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_SDKMGR=$SDKMGR" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -84,8 +98,10 @@ jobs:
         env:
           VITE_OPENDOCS_EDITION: mobile-store
         run: |
-          sdkmanager "platforms;android-37" "build-tools;35.0.0" "ndk;27.2.12479018" || true
           pnpm tauri android init --ci
+          COMPILE_SDK="$(grep -oE 'compileSdk\s*=\s*[0-9]+' src-tauri/gen/android/app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1 || echo 36)"
+          echo "Ensuring Android platform API $COMPILE_SDK is installed"
+          "$ANDROID_SDKMGR" "platforms;android-$COMPILE_SDK"
           cp src-tauri/android-billing/*.kt src-tauri/gen/android/app/src/main/java/app/opendocs/editor/
           node -e 'const fs=require("fs"),p="src-tauri/gen/android/app/build.gradle.kts";let s=fs.readFileSync(p,"utf8");if(!s.includes("billing-ktx"))s=s.replace("dependencies {","dependencies {\n    implementation(\"com.android.billingclient:billing-ktx:8.0.0\")");fs.writeFileSync(p,s);'
           pnpm tauri android build --aab

@@ -455,7 +455,7 @@ textarea:focus-visible {
     color: var(--accent);
   }
   .compact-convert { display: flex; }
-  header :is(.wide-convert, .mobile-desktop-action, [data-testid="show-output"], [data-testid="submission-check"]) { display: none; }
+  header :is(.wide-convert, .mobile-desktop-action, [data-testid="show-output"], [data-testid="submission-check"], [data-testid="header-batch-btn"], [data-testid="mac-quicklook-btn"]) { display: none; }
   body:has([data-original-input-tools]) .quick-tools { display: none; }
 }
 @media (pointer: coarse) and (min-width: 540px) and (max-width: 1023px) {

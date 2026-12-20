@@ -68,3 +68,44 @@ test('0.5.0 workflows: Batch modal, Submission Helper non-blocking drawer, PDF P
   await redactPanel.getByTestId('pdf-redact-apply').click();
   await expect(redactPanel.getByTestId('pdf-redact-result')).toContainText('남은 개인정보 0건', { timeout: 15_000 });
 });
+
+test('phone header at 390x844 and 402x874 hides desktop batch button and keeps all visible controls inside viewport', async ({ page }) => {
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 402, height: 874 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/');
+    await page.waitForFunction(() => !!Reflect.get(window, '__OPENDOCS_AGENT__'));
+    await page.evaluate(() => Reflect.get(window, '__OPENDOCS_AGENT__').openSample('xlsx'));
+    await expect(page.getByRole('button', { name: /저장/ })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('header-batch-btn')).not.toBeVisible();
+    const metrics = await page.evaluate(() => {
+      const header = document.querySelector('header');
+      if (!header) return null;
+      const hRect = header.getBoundingClientRect();
+      const overflowing = Array.from(header.querySelectorAll('button'))
+        .filter((btn) => {
+          const s = getComputedStyle(btn);
+          const r = btn.getBoundingClientRect();
+          return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+        })
+        .map((btn) => ({
+          label: btn.getAttribute('aria-label') || btn.textContent?.trim() || '',
+          right: Math.round(btn.getBoundingClientRect().right),
+          left: Math.round(btn.getBoundingClientRect().left),
+        }))
+        .filter((b) => b.right > Math.ceil(window.innerWidth) || b.left < 0);
+      return {
+        scrollWidth: header.scrollWidth,
+        clientWidth: header.clientWidth,
+        headerRight: Math.round(hRect.right),
+        viewportWidth: window.innerWidth,
+        overflowing,
+      };
+    });
+    expect(metrics).not.toBeNull();
+    expect(metrics!.scrollWidth).toBeLessThanOrEqual(metrics!.clientWidth);
+    expect(metrics!.overflowing).toEqual([]);
+  }
+});

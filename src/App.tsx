@@ -67,7 +67,8 @@ import type { BatchInputItem, BatchOperation } from './platform/batchProcessor';
 import { useWorkspace } from './hooks/useWorkspace';
 import { useVirtualKeyboard } from './hooks/mobileViewport';
 import { useProAccess } from './hooks/useProAccess';
-import { t, useLocale } from './i18n';
+import { t } from './i18n';
+import { useLocale } from './hooks/useLocale';
 import { FormatBadge } from './components/FormatBadge';
 import { WelcomeView } from './components/WelcomeView';
 import { useOutputPin } from './hooks/useOutputPin';
@@ -1129,8 +1130,8 @@ export function App() {
           {/* Mobile Active Document Title */}
           {activeDoc && (
             <div className="flex md:hidden items-center gap-1.5 min-w-0 overflow-hidden">
-              <span className="max-[400px]:hidden"><FormatBadge format={activeDoc.format} compact /></span>
-              <span className="max-[400px]:hidden text-xs font-medium truncate">{activeDoc.name}</span>
+              <span className="max-sm:hidden"><FormatBadge format={activeDoc.format} compact /></span>
+              <span className="max-sm:hidden text-xs font-medium truncate">{activeDoc.name}</span>
               {activeDoc.dirty && (autosaveStatus === 'saved'
                 ? <CheckCircle2 role="img" aria-label={t("기기에 임시 저장됨", "Draft saved on this device")} className="size-3.5 shrink-0 text-[var(--accent)]" />
                 : <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" />)}
@@ -1152,7 +1153,7 @@ export function App() {
             data-testid="header-batch-btn"
             onClick={() => setBatchState({ open: true, operation: 'convert-pdf', files: [] })}
             disabled={busy || opening}
-            className="toolbar-btn hidden md:inline-flex"
+            className="toolbar-btn mobile-desktop-action hidden md:inline-flex"
             title={t('문서 일괄 PDF 변환·병합·압축·인쇄', 'Batch convert, merge, compress or print documents')}
           >
             <Layers className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1164,7 +1165,7 @@ export function App() {
               data-testid="mac-quicklook-btn"
               onClick={() => void triggerQuickLook()}
               disabled={busy}
-              className="toolbar-btn hidden md:inline-flex"
+              className="toolbar-btn mobile-desktop-action hidden md:inline-flex"
               title={t('macOS Quick Look으로 미리보기', 'Preview with macOS Quick Look')}
             >
               <Eye className="w-3.5 h-3.5" aria-hidden="true" />

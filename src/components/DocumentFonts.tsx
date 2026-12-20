@@ -13,9 +13,9 @@ import {
   inspectActiveDocumentFonts,
   measureSubstituteMetrics,
   setPreviewFontOverride,
-  useFontPreviewVersion,
   type DocumentFontUsage,
 } from '../platform/fontComparison';
+import { useFontPreviewVersion } from '../hooks/useFontPreviewVersion';
 import { useDocumentFonts } from '../hooks/useDocumentFonts';
 import type { OpenDocument } from '../types/document';
 

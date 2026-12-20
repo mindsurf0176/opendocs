@@ -17,6 +17,7 @@ mod mobile_billing;
 mod original_renderer;
 #[cfg(target_os = "macos")]
 mod print_html;
+mod zip_patch;
 
 struct PendingOpenFiles(Mutex<Vec<String>>);
 
@@ -278,7 +279,9 @@ pub fn run() {
             mobile_billing::mobile_billing_product,
             mobile_billing::mobile_billing_check,
             mobile_billing::mobile_billing_purchase,
-            mobile_billing::mobile_billing_restore
+            mobile_billing::mobile_billing_restore,
+            zip_patch::patch_zip_parts,
+            zip_patch::inspect_zip_manifest
         ])
         .build(tauri::generate_context!())
         .expect("error while building OpenDocs Tauri application");

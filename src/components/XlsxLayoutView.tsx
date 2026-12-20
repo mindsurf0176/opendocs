@@ -1,7 +1,8 @@
 import { t } from '../i18n';
 import { useDocumentFonts } from '../hooks/useDocumentFonts';
 import { officeOptions } from '../platform/documentFonts';
-import { classifyDocumentFonts, inspectPackageFontNames, useFontPreviewVersion } from '../platform/fontComparison';
+import { classifyDocumentFonts, inspectPackageFontNames } from '../platform/fontComparison';
+import { useFontPreviewVersion } from '../hooks/useFontPreviewVersion';
 import { FontSuggestions } from './DocumentFonts';
 import { useEffect, useRef, useState } from 'react';
 import type { XlsxViewer } from '@silurus/ooxml/xlsx';

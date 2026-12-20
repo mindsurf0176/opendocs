@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from 'react';
 import JSZip from 'jszip';
 import { t } from '../i18n';
 import type { OpenDocument } from '../types/document';
@@ -71,8 +70,8 @@ export function subscribePreviewFonts(listener: () => void) {
   return () => { previewListeners.delete(listener); };
 }
 
-export function useFontPreviewVersion(): number {
-  return useSyncExternalStore(subscribePreviewFonts, () => previewVersion, () => 0);
+export function getPreviewFontVersion(): number {
+  return previewVersion;
 }
 
 const MAX_FONT_SCAN_BYTES = 24 * 1024 * 1024;

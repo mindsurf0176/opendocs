@@ -1,4 +1,3 @@
-import { useEffect, useSyncExternalStore } from 'react';
 import { detectAppPlatform } from './platform/runtime';
 
 export type Locale = 'ko' | 'en' | 'system';
@@ -44,7 +43,7 @@ export function setLocale(value: Locale) {
   notify();
 }
 
-function subscribe(listener: () => void) {
+export function subscribeLocale(listener: () => void) {
   listeners.add(listener);
   if (listeners.size === 1) window.addEventListener('languagechange', notify);
   return () => {
@@ -53,13 +52,6 @@ function subscribe(listener: () => void) {
   };
 }
 
-function snapshot() {
+export function localeSnapshot() {
   return locale + ':' + t('ko', 'en');
-}
-
-export function useLocale(): void {
-  const current = useSyncExternalStore(subscribe, snapshot, snapshot);
-  useEffect(() => {
-    document.documentElement.lang = t('ko', 'en');
-  }, [current]);
 }

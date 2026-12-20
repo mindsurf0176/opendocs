@@ -3,7 +3,7 @@ import { loadDocViewState, saveDocViewState } from '../platform/docViewState';
 import { t } from '../i18n';
 import { DeferredLayoutPage, LayoutPageNumber, useRendererActive } from './LayoutViewShell';
 import { useDocumentFonts } from '../hooks/useDocumentFonts';
-import { useFontPreviewVersion } from '../platform/fontComparison';
+import { useFontPreviewVersion } from '../hooks/useFontPreviewVersion';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { OriginalInputTools } from './OriginalInputTools';
