@@ -71,7 +71,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
       - name: Configure preinstalled Android SDK and NDK
         shell: bash
         run: |
@@ -82,7 +82,7 @@ jobs:
             exit 1
           fi
           yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
-          "$SDKMGR" "build-tools;35.0.0" "ndk;27.2.12479018"
+          "$SDKMGR" "build-tools;35.0.0" "build-tools;36.0.0" "ndk;27.2.12479018"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
@@ -100,8 +100,13 @@ jobs:
         run: |
           pnpm tauri android init --ci
           COMPILE_SDK="$(grep -oE 'compileSdk\s*=\s*[0-9]+' src-tauri/gen/android/app/build.gradle.kts | grep -oE '[0-9]+' | head -n 1 || echo 36)"
-          echo "Ensuring Android platform API $COMPILE_SDK is installed"
-          "$ANDROID_SDKMGR" "platforms;android-$COMPILE_SDK"
+          PLATFORM_PKG="$("$ANDROID_SDKMGR" --list 2>/dev/null | grep -oE "platforms;android-${COMPILE_SDK}(\.[0-9]+)?" | sort -V | tail -n 1 || true)"
+          if [ -n "$PLATFORM_PKG" ]; then
+            echo "Installing $PLATFORM_PKG"
+            "$ANDROID_SDKMGR" "$PLATFORM_PKG"
+          else
+            echo "No explicit sdkmanager match for API $COMPILE_SDK; letting Gradle resolve"
+          fi
           cp src-tauri/android-billing/*.kt src-tauri/gen/android/app/src/main/java/app/opendocs/editor/
           node -e 'const fs=require("fs"),p="src-tauri/gen/android/app/build.gradle.kts";let s=fs.readFileSync(p,"utf8");if(!s.includes("billing-ktx"))s=s.replace("dependencies {","dependencies {\n    implementation(\"com.android.billingclient:billing-ktx:8.0.0\")");fs.writeFileSync(p,s);'
           pnpm tauri android build --aab
