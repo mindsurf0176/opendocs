@@ -1,0 +1,44 @@
+# OpenDocs
+
+> Offline-first universal document editor for Hangul (HWP, HWPX), Word (DOCX), Excel (XLSX, ODS, CSV, TSV), PowerPoint (PPTX), PDF, Markdown, and code — with lossless XML patching, no ads, no account login, and an AI-agent-native CLI and 14-tool MCP server.
+
+OpenDocs v0.5.0 keeps all document parsing, rendering, editing, conversion, OCR, and PDF redaction strictly on the user's device. There are no cloud uploads, no ads, no tracking/analytics SDKs, no subscriptions, and no OpenDocs accounts.
+
+## Supported Formats
+
+- **Documents**: `.docx`, `.hwpx` (KS X 6101), `.hwp` (5.x — supported binary HWP saves in original format; unsupported variants open read-only)
+- **Spreadsheets**: `.xlsx`, `.ods` (opens and saves as `.xlsx`), `.csv`, `.tsv` (legacy `.xls` is not supported)
+- **Presentations**: `.pptx` (live slide, table, and speaker-note editing plus fullscreen presentation mode)
+- **PDF**: `.pdf` (HiDPI viewer, CJK/rotated/RTL search highlights, permanent PII redaction, compression presets, merge/split/rotate/reorder, annotations, signatures, and OCR)
+- **Text & Code**: `.md`, `.txt`, `.json`, `.yaml`, HTML/CSS/JS/TS/Python/XML
+
+## Platforms & Downloads (v0.5.0)
+
+- **macOS (Free, MIT, Notarized Universal DMG)**: macOS 12+ (Apple silicon & Intel) — https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_universal.dmg
+- **Windows (Free, MIT, x64 EXE/MSI, unsigned)**: https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_x64-setup.exe
+- **Linux (Free, MIT, x86-64 AppImage/DEB/RPM)**: https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_amd64.AppImage
+- **iPhone & iPad (App Store, iOS 15+, Free with optional $5.99 one-time Pro IAP)**: https://apps.apple.com/app/id6845835702
+- **Release Notes & SHA-256 Checksums**: https://github.com/mindsurf0176/opendocs/releases/tag/v0.5.0
+
+## Pricing & Privacy
+
+- Desktop and web open-source editions: Free under the MIT license.
+- iOS/iPadOS App Store edition: Free download for viewing and basic editing; optional one-time non-consumable **OpenDocs Pro** (`$5.99` USD on the US storefront) unlocks cross-format conversion, PDF signatures/stamps, and page extraction. No subscription.
+- **No ads, no analytics SDKs, no IDFA/tracking, no login required.**
+
+## AI Agent Interface (CLI & MCP)
+
+- CLI (`node dist-cli/opendocs.mjs`): `inspect`, `read`, `search`, `edit`, `create`, `convert`, `diff`, `validate`, `pdf-merge`, `pdf-split`, `pdf-compress`, `batch-convert`, `pdf-redact`, `rollback`
+- MCP Stdio Server (`node dist-cli/opendocs.mjs mcp`): 14 tools (`opendocs_inspect`, `opendocs_read`, `opendocs_search`, `opendocs_edit`, `opendocs_create`, `opendocs_convert`, `opendocs_diff`, `opendocs_validate`, `opendocs_pdf_merge`, `opendocs_pdf_compress`, `opendocs_batch_convert`, `opendocs_pdf_split`, `opendocs_pdf_redact`, `opendocs_rollback`)
+- Live Browser/Tauri Bridge: `window.__OPENDOCS_AGENT__`
+
+## Pages & Documentation
+
+- [Korean Home](https://mindsurf0176.github.io/opendocs/): 한국어 공식 소개, 지원 형식, 다운로드, FAQ
+- [English Home](https://mindsurf0176.github.io/opendocs/en/): Official English overview, formats, downloads, FAQ
+- [Full LLM Reference](https://mindsurf0176.github.io/opendocs/llms-full.txt): Complete bilingual technical reference, format matrix, MCP tool specs, and Q&A
+- [AI Agent Guide](https://mindsurf0176.github.io/opendocs/agent-guide.html): CLI commands, 14 MCP tools, declarative JSON patch ops, and live bridge
+- [Architecture](https://mindsurf0176.github.io/opendocs/architecture.html): Document engine, Tauri v2 shell, and offline security design
+- [Layout QA & Precision Edit](https://mindsurf0176.github.io/opendocs/layout-qa.html): Original-app PDF comparison, font substitution checks, and verification limits
+- [GitHub Repository](https://github.com/mindsurf0176/opendocs): Source code (MIT), CI, releases, and issue tracker
+- [Privacy Policy](https://github.com/mindsurf0176/opendocs/blob/main/PRIVACY.md): Zero data collection, no ads, local storage details

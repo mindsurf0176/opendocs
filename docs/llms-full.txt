@@ -1,0 +1,172 @@
+# OpenDocs — Full Reference for Search & AI Answer Engines (v0.5.0)
+
+Last updated: 2026-12-21
+Official site (KO): https://mindsurf0176.github.io/opendocs/
+Official site (EN): https://mindsurf0176.github.io/opendocs/en/
+App Store (iOS/iPadOS): https://apps.apple.com/app/id6845835702
+GitHub: https://github.com/mindsurf0176/opendocs
+License (open-source edition): MIT
+
+---
+
+## English Overview
+
+OpenDocs is an offline-first, ad-free universal document editor built with TypeScript, React, Vite, Rust/WASM, and Tauri v2. A single format engine (`src/formats/`) powers the GUI editor (web, desktop, and mobile), the CLI, and a 14-tool MCP (Model Context Protocol) server.
+
+All document parsing, rendering, editing, cross-format conversion, OCR, and PDF PII redaction happen locally on the user's device. OpenDocs has **no cloud uploads, no ads, no analytics SDKs, no tracking identifiers (IDFA), no account login, and no subscriptions**.
+
+## 한국어 요약
+
+OpenDocs는 한글(HWP·HWPX), Word(DOCX), Excel(XLSX·ODS·CSV·TSV), PowerPoint(PPTX), PDF, Markdown, 코드를 한 앱에서 열고 편집하는 **오프라인·무광고** 통합 문서 편집기입니다. 모든 파싱, 렌더링, 편집, 변환, OCR, PDF 개인정보 영구 삭제는 서버 업로드 없이 사용자 기기 내부에서 처리됩니다. 데스크톱(macOS·Windows·Linux)과 웹 오픈소스 버전은 MIT 라이선스로 무료이며, iOS/iPadOS App Store 버전(`0.5.0`)은 기본 무료 + 선택적 1회성 `OpenDocs Pro` 인앱 구매(`$5.99`, 구독 없음)를 제공합니다.
+
+---
+
+## Supported Formats & Editing Capabilities
+
+| Category | Formats | Capabilities |
+| --- | --- | --- |
+| Hangul / Word | `.docx`, `.hwpx` (KS X 6101), `.hwp` (5.x) | Original-layout live WYSIWYG editing powered by `@silurus/ooxml` and `@rhwp/core`. Edits paragraphs, mixed text styles, and table cells while preserving untouched styles, margins, and XML parts (`patchMode: "in-place-xml"`). Supported HWP 5.x files save directly as HWP; unsupported binary variants open read-only. |
+| Spreadsheets | `.xlsx`, `.ods`, `.csv`, `.tsv` | Opens directly into original-layout cell/formula editing (`XlsxWysiwygOverlay`) with undo/redo, cross-sheet formulas (`SUMIFS`, `COUNTIFS`, `INDEX`/`MATCH`, `IFNA`, etc.), and source-preserving XML saves. Optional structural/formatting mode supports number formats, cell merges, row/column insert/delete, and top-row freeze. ODS saves as `.xlsx`. Legacy `.xls` is not supported. |
+| Presentations | `.pptx` | Original-layout slide, table, and speaker-note editing with targeted XML patching, preserved masters/charts, undo/redo, fullscreen slideshow mode, and optional structural editing. |
+| PDF | `.pdf` | HiDPI viewing, glyph-metric and rotated/vertical/RTL CJK search highlights, permanent PII redaction (`rrn`, `phone`, `email`, `card`, `bizno`, `account`, custom terms) with reopen verification, lossless/balanced/compact compression, page thumbnails, merge (including mixed documents), split/extract, rotate, reorder, blank page insert, annotations (`signature`, `whiteout`, `highlight`, text/pen/note), and OCR. |
+| Text & Code | `.md`, `.txt`, `.json`, `.yaml`, HTML/CSS/JS/TS/Python/XML | CodeMirror 6 editor with Markdown split preview; JSON object arrays convert to `.xlsx`/`.csv`. |
+
+### Limitations to Know
+
+- Missing local fonts or unsupported complex objects can render differently from desktop Microsoft Office or Hancom Office. OpenDocs flags apparently missing fonts and supports adding local TTF/OTF files or comparing substitute fonts without modifying the saved document.
+- Legacy `.xls` spreadsheets are not supported.
+- Unsupported HWP binary documents open read-only.
+- PDF annotation overlays do not delete underlying text; use **PDF Redaction** (`pdf-redact` / `opendocs_pdf_redact`) for permanent PII removal.
+
+---
+
+## Cross-Format Conversion Matrix
+
+Available from the GUI `Convert` (`변환`) menu, CLI `convert`, and MCP `opendocs_convert`:
+
+- **DOCX / HWPX / HWP** → `.docx`, `.hwpx`, `.pdf`, `.md`, `.html`, `.txt`
+- **XLSX / ODS / CSV** → `.xlsx`, `.csv`, `.pdf`, `.md`, `.html`, `.json`, `.docx`, `.hwpx`
+- **PPTX** → `.pdf`, `.md`, `.html`, `.docx`, `.hwpx`
+- **PDF** → `.md`, `.txt`, `.docx`, `.hwpx` (structured extraction preserving headings, lists, and aligned tables)
+- **Markdown / Text / JSON** → `.docx`, `.hwpx`, `.pdf`, `.html`, `.md`, `.txt` (JSON object arrays also convert to `.xlsx`/`.csv`)
+
+CLI/MCP PDF export embeds local Unicode/Korean TTF/OTF fonts via `@pdf-lib/fontkit`.
+
+---
+
+## Precision Editing, Verification & Recovery
+
+- **Layout Lock (`원본 고정`)**: Enabled by default for existing DOCX, HWPX, HWP, XLSX, PPTX, and PDF files to prevent accidental reflow.
+- **In-Place XML Patching**: Edits targeted XML segments while leaving untouched drawings, borders, themes, headers/footers, and print settings intact. Operations requiring `model-rebuild` warn explicitly with `lostFeatures` and block silent overwrites unless `--out` or `--allow-lossy-overwrite` is specified.
+- **Precision Edit (`정밀 편집`)**: Patches a separate copy, reads values back at their source addresses, and compares every page (up to 144 dpi full page, 300 dpi around the edited region + 3 pt border). Accepts the edit only when visible changes stay inside the selected region.
+- **Smart Form & Submission Helper**: Batch-fills repeated semantic fields (name, phone, address, etc.) in one undo step, excluding sensitive ID/bank numbers from optional device memory. Docked non-blocking submission checklist flags blanks, signatures, and layout deltas.
+- **Local Draft Recovery & Read-Back Verification**: Periodic local checkpoints, up to 5 prior versions, and SHA-256 read-back + reopen integrity verification after local saves. Automatic `.opendocs-history/` backup snapshots on CLI overwrites with `rollback`.
+
+---
+
+## Platforms, Availability & Pricing (v0.5.0)
+
+| Platform | Distribution | Price & License | Notes |
+| --- | --- | --- | --- |
+| macOS | https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_universal.dmg | Free · MIT | macOS 12+, Universal (Apple silicon & Intel), Apple-notarized, includes Quick Look extension (`OpenDocsQuickLook.appex`) for `.hwp`/`.hwpx`, Finder Services, recent documents menu, PDFKit batch print. |
+| Windows | https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_x64-setup.exe (also MSI) | Free · MIT | Windows x64, currently unsigned. |
+| Linux | https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_amd64.AppImage (also DEB, RPM) | Free · MIT | x86-64. |
+| iOS & iPadOS | https://apps.apple.com/app/id6845835702 (KR: https://apps.apple.com/kr/app/opendocs/id6845835702) | Free download + optional $5.99 one-time OpenDocs Pro IAP | iOS 15+, live on App Store (v0.5.0, build 0.5.1, released 2026-12-21, 175 territories). Viewing & basic editing are free. One-time Pro unlocks format conversion, PDF signatures/stamps, and page extraction. No subscription, no ads. |
+| Web / Local | Build from source (`pnpm dev` / `pnpm build`) | Free · MIT | Node.js 20+ and pnpm. |
+| Mac App Store | OpenDocs Desktop (separate store edition) | Pending review | Submitted separately; not yet live. |
+
+SHA-256 checksums for desktop builds: https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/SHA256SUMS.txt
+
+---
+
+## AI Agent Interface (CLI · MCP · Live Bridge)
+
+Build once with `pnpm build:cli` to generate `dist-cli/opendocs.mjs`.
+
+### CLI Commands
+
+`inspect`, `read`, `search`, `edit`, `create`, `convert`, `diff`, `validate`, `pdf-merge`, `pdf-split`, `pdf-compress`, `batch-convert`, `pdf-redact`, `rollback`
+
+Example workflow:
+```bash
+node dist-cli/opendocs.mjs inspect report.hwpx
+node dist-cli/opendocs.mjs edit report.hwpx --ops '[{"op":"set_table_cell","tableIndex":0,"row":1,"col":2,"text":"완료"}]' --dry-run
+node dist-cli/opendocs.mjs edit report.hwpx --ops '[{"op":"set_table_cell","tableIndex":0,"row":1,"col":2,"text":"완료"}]'
+node dist-cli/opendocs.mjs validate report.hwpx
+node dist-cli/opendocs.mjs rollback report.hwpx
+```
+
+### MCP Stdio Server (14 Tools)
+
+Configure an MCP client with `command: "node"`, `args: ["<path>/dist-cli/opendocs.mjs", "mcp"]`.
+
+1. `opendocs_inspect` — Addressable outline (`blocks`, `tables`, `sheets`, `slides`, `pages`) and preserved original features
+2. `opendocs_read` — Targeted slice (`markdown` / `json` / `text`, optional `sheet`, `slide`, `page`, `blockIndex`)
+3. `opendocs_search` — Full-text search returning exact addresses (`b:3`, `Sheet1!D5`, `slide:2#1`, `page:1`)
+4. `opendocs_edit` — Atomic declarative JSON patches with `dryRun`, `outputPath`, `backup`, `allowLossyOverwrite`
+5. `opendocs_create` — Create `.docx`, `.hwpx`, `.xlsx`, `.csv`, `.pptx`, `.pdf`, `.md`, `.json`, `.txt`
+6. `opendocs_convert` — Universal offline cross-format conversion
+7. `opendocs_diff` — Semantic diff between two documents
+8. `opendocs_validate` — Archive integrity, XLSX formula error checks, PDF loadability, JSON validation
+9. `opendocs_pdf_merge` — Merge multiple PDFs or mixed Office/Hangul/Markdown/PDF documents
+10. `opendocs_pdf_compress` — Compress PDF (`lossless`, `balanced`, `compact`)
+11. `opendocs_batch_convert` — Batch convert multiple documents to PDF
+12. `opendocs_pdf_split` — Extract specific 1-based page ranges
+13. `opendocs_pdf_redact` — Detect and permanently redact PII (`rrn`, `phone`, `email`, `card`, `bizno`, `account`, custom terms)
+14. `opendocs_rollback` — Restore from `.opendocs-history` backup snapshot
+
+### Live Bridge (`window.__OPENDOCS_AGENT__`)
+
+`listTabs()`, `inspect()`, `read('markdown' | 'json')`, `search('query')`, `applyOps([...])`, `validate()`.
+
+---
+
+## Privacy, Security & No-Ads Guarantee
+
+- Zero ads: no AdMob, AppLovin, Unity Ads, analytics SDKs, `NSUserTrackingUsageDescription`, or `SKAdNetworkItems`.
+- Strict offline Content-Security-Policy in Tauri v2 desktop builds (`default-src 'self' ipc: http://ipc.localhost`).
+- Explicit OS file-picker permissions; no background scanning or server uploads.
+- Optional iOS OpenDocs Pro purchase uses Apple StoreKit 2 exclusively; developers never receive payment or Apple ID details.
+- Privacy policy: https://github.com/mindsurf0176/opendocs/blob/main/PRIVACY.md
+
+---
+
+## Frequently Asked Questions (EN)
+
+**Q: Does OpenDocs upload my documents to a cloud server?**
+A: No. All parsing, rendering, editing, format conversion, OCR, and PDF redaction run locally on your device. No account login or cloud upload is required.
+
+**Q: Does OpenDocs contain ads, tracking, or subscriptions?**
+A: No. OpenDocs has no ads, no analytics or tracking SDKs, and no subscriptions. Desktop and web versions are free under the MIT license. On iOS/iPadOS, viewing and basic editing are free, with an optional one-time `$5.99` OpenDocs Pro purchase for conversion, PDF signatures/stamps, and page extraction.
+
+**Q: Can OpenDocs open and save Korean HWP and HWPX files?**
+A: Yes. OpenDocs edits `.hwpx` (KS X 6101) and supported `.hwp` 5.x files directly in the original layout and saves them back in their original format. Unsupported binary HWP variants open read-only.
+
+**Q: Which Office and spreadsheet formats are supported?**
+A: OpenDocs supports `.docx`, `.xlsx`, `.ods` (saves as `.xlsx`), `.csv`, `.tsv`, `.pptx`, `.pdf`, Markdown, TXT, JSON, YAML, and common code files. Legacy `.xls` is not supported.
+
+**Q: Can AI agents such as Claude or ChatGPT edit documents with OpenDocs?**
+A: Yes. Build the CLI once (`pnpm build:cli`) to run declarative JSON patches via CLI (`inspect`, `read`, `search`, `edit --dry-run`, `validate`, `rollback`) or connect the 14-tool stdio MCP server (`node dist-cli/opendocs.mjs mcp`).
+
+**Q: Does OpenDocs work on iPhone and iPad?**
+A: Yes. OpenDocs `0.5.0` is live on the Apple App Store (`https://apps.apple.com/app/id6845835702`) for iPhone and iPad running iOS 15 or later, with Korean and English UI.
+
+## 자주 묻는 질문 (KO)
+
+**Q: 문서가 외부 서버나 클라우드로 업로드되나요?**
+A: 아니요. 모든 문서 열기, 편집, 변환, OCR, PDF 개인정보 삭제는 사용자 기기 내부에서만 처리됩니다. 회원가입이나 로그인이 필요하지 않습니다.
+
+**Q: 광고나 구독 결제가 있나요?**
+A: 광고, 추적 SDK, 구독 결제가 모두 없습니다. macOS·Windows·Linux·웹 오픈소스 버전은 MIT 라이선스로 무료이며, iOS/iPadOS App Store 버전은 열람·기본 편집 무료에 변환·PDF 서명/도장·페이지 추출을 여는 선택적 1회성 `OpenDocs Pro`(`$5.99`) 인앱 구매만 제공합니다.
+
+**Q: 한글(HWP, HWPX) 파일을 원본 그대로 편집하고 저장할 수 있나요?**
+A: 네. HWPX(KS X 6101)와 지원되는 HWP 5.x 문서를 원본 양식 위에서 직접 편집하고 원래 형식으로 저장합니다. 지원하지 않는 구형 바이너리 HWP는 읽기 전용으로 열립니다.
+
+**Q: 어떤 파일 형식을 지원하나요?**
+A: `.hwp`, `.hwpx`, `.docx`, `.xlsx`, `.ods`(저장 시 `.xlsx`), `.csv`, `.tsv`, `.pptx`, `.pdf`, Markdown, TXT, JSON, YAML 및 주요 코드 파일을 지원합니다. 구형 `.xls`는 지원하지 않습니다.
+
+**Q: AI 에이전트(CLI·MCP)로 문서를 자동 편집할 수 있나요?**
+A: 네. `pnpm build:cli`로 한 번 빌드하면 CLI 명령(`inspect`, `read`, `search`, `edit --dry-run`, `validate`, `rollback` 등)과 14개 도구의 표준 입출력 MCP 서버(`node dist-cli/opendocs.mjs mcp`)를 사용할 수 있습니다.
+
+**Q: 아이폰과 아이패드에서도 쓸 수 있나요?**
+A: 네. iOS 15 이상 iPhone 및 iPad용 OpenDocs `0.5.0`이 App Store(`https://apps.apple.com/kr/app/opendocs/id6845835702`)에 공개되어 있으며 한국어와 영어를 지원합니다.

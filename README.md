@@ -1,19 +1,21 @@
 <div align="center">
-  <a href="https://mindsurf0176.github.io/opendocs/?lang=en">
+  <a href="https://mindsurf0176.github.io/opendocs/en/">
     <img src="docs/assets/banner.svg" alt="OpenDocs — offline editor for Hangul, Word, Excel, PowerPoint and PDF files" width="100%">
   </a>
-  <p><strong>Edit Hangul, Office and PDF files on your device. No uploads required.</strong></p>
+  <p><strong>Edit Hangul, Office and PDF files on your device. No uploads, no ads.</strong></p>
   <p>
     <strong>Downloads · v0.5.0</strong> &nbsp; <a href="https://github.com/mindsurf0176/opendocs/releases/tag/v0.5.0">All files</a><br>
     <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_universal.dmg">macOS (DMG)</a> &nbsp;·&nbsp;
     <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_x64-setup.exe" title="Windows x64 · Unsigned">Windows (EXE)</a> &nbsp;·&nbsp;
-    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_amd64.AppImage" title="Linux x86-64 AppImage">Linux</a>
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_amd64.AppImage" title="Linux x86-64 AppImage">Linux</a> &nbsp;·&nbsp;
+    <a href="https://apps.apple.com/app/id6845835702">iPhone &amp; iPad (App Store)</a>
   </p>
   <p>
     <a href="README.ko.md">한국어</a> &nbsp;·&nbsp;
-    <a href="https://mindsurf0176.github.io/opendocs/?lang=en#features">Explore the editor</a> &nbsp;·&nbsp;
+    <a href="https://mindsurf0176.github.io/opendocs/en/#features">Explore the editor</a> &nbsp;·&nbsp;
     <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
     <a href="docs/agent-guide.md">CLI &amp; MCP</a> &nbsp;·&nbsp;
+    <a href="https://mindsurf0176.github.io/opendocs/llms.txt">llms.txt</a> &nbsp;·&nbsp;
     <a href="PRIVACY.md">Privacy</a> &nbsp;·&nbsp;
     <a href="LICENSE">MIT License</a>
   </p>
@@ -21,7 +23,7 @@
 
 OpenDocs lets you edit a paragraph on a page, update a spreadsheet, present slides and sign PDFs. The editor, CLI and MCP server share the same document engine.
 
-[![OpenDocs showing a garden walk presentation on desktop and the Word event guide on mobile](docs/assets/workspace.webp)](https://mindsurf0176.github.io/opendocs/?lang=en#features)
+[![OpenDocs showing a garden walk presentation on desktop and the Word event guide on mobile](docs/assets/workspace.webp)](https://mindsurf0176.github.io/opendocs/en/#features)
 
 ## Supported Formats
 

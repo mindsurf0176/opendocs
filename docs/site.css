@@ -263,6 +263,41 @@ h2 { letter-spacing: -.055em; font-size: clamp(30px, 3vw, 40px); line-height: 1.
 .file-list dd { color: var(--body); }
 .file-list > .note { display: block; border-bottom: none; padding-bottom: 0; font-size: 14px; }
 .note dd { color: var(--muted); }
+.faq { border-top: 1px solid var(--line); }
+.faq-list { border-top: 1px solid var(--line); }
+.faq-list details { border-bottom: 1px solid var(--line); }
+.faq-list summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 54px;
+  padding-block: 14px;
+  font-size: 16px;
+  font-weight: 630;
+  line-height: 1.45;
+  color: var(--ink);
+}
+.faq-list summary::-webkit-details-marker { display: none; }
+.faq-list summary::after {
+  content: "+";
+  flex: none;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1;
+  color: var(--muted);
+}
+.faq-list details[open] summary::after { content: "−"; color: var(--blue); }
+.faq-list details p {
+  padding-bottom: 18px;
+  color: var(--body);
+  font-size: 15px;
+  line-height: 1.75;
+  max-width: 62ch;
+}
+.faq-list details a { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
 .develop { background: var(--pale); border-block: 1px solid var(--line); }
 .develop .split { align-items: center; }
 #agent, .editions { border-top: 1px solid var(--line); }
@@ -288,7 +323,7 @@ footer .brand { font-size: 19px; }
 footer .links { color: var(--body); font-size: 14px; }
 
 @media (hover: hover) {
-  a:not(.btn, .preview):hover, .formats button:hover, .devices button:hover { color: var(--blue); }
+  a:not(.btn, .preview):hover, .formats button:hover, .devices button:hover, .faq-list summary:hover { color: var(--blue); }
   .links a:hover, .more:hover { text-decoration: underline; text-underline-offset: .25em; }
   .primary:hover { background: #1644c2; }
   .package:hover { background: var(--wash); border-color: var(--blue); }
@@ -384,6 +419,8 @@ footer .links { color: var(--body); font-size: 14px; }
   .file-list, .more { font-size: 15px; }
   .file-list > div { column-gap: 8px; grid-template-columns: 37% 1fr; }
   .file-list > .note { font-size: 13px; }
+  .faq-list summary { font-size: 15px; padding-block: 12px; }
+  .faq-list details p { font-size: 14px; padding-bottom: 14px; }
   .terminal { padding-inline: 17px; border-radius: 14px; }
   code { font-size: 13px; }
   footer .links { gap: 0 17px; justify-content: flex-start; }

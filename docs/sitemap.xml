@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://mindsurf0176.github.io/opendocs/</loc>
+    <lastmod>2026-12-21</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://mindsurf0176.github.io/opendocs/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mindsurf0176.github.io/opendocs/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mindsurf0176.github.io/opendocs/en/"/>
+  </url>
+  <url>
+    <loc>https://mindsurf0176.github.io/opendocs/en/</loc>
+    <lastmod>2026-12-21</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="ko" href="https://mindsurf0176.github.io/opendocs/"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mindsurf0176.github.io/opendocs/en/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mindsurf0176.github.io/opendocs/en/"/>
+  </url>
+  <url>
+    <loc>https://mindsurf0176.github.io/opendocs/agent-guide.html</loc>
+    <lastmod>2026-12-21</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mindsurf0176.github.io/opendocs/architecture.html</loc>
+    <lastmod>2026-12-21</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://mindsurf0176.github.io/opendocs/layout-qa.html</loc>
+    <lastmod>2026-12-21</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+  </url>
+  <url>
+    <loc>https://mindsurf0176.github.io/opendocs/mobile-build.html</loc>
+    <lastmod>2026-12-21</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://mindsurf0176.github.io/opendocs/app-store-release.html</loc>
+    <lastmod>2026-12-21</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://mindsurf0176.github.io/opendocs/llms.txt</loc>
+    <lastmod>2026-12-21</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://mindsurf0176.github.io/opendocs/llms-full.txt</loc>
+    <lastmod>2026-12-21</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.7</priority>
+  </url>
+</urlset>

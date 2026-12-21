@@ -1,19 +1,21 @@
 <div align="center">
-  <a href="https://mindsurf0176.github.io/opendocs/?lang=ko">
+  <a href="https://mindsurf0176.github.io/opendocs/">
     <img src="docs/assets/banner.svg" alt="OpenDocs — 한글, 워드, 엑셀, 파워포인트, PDF를 위한 오프라인 문서 편집기" width="100%">
   </a>
-  <p><strong>한글부터 PDF까지, 파일을 올리지 않고 내 기기에서 편집하세요.</strong></p>
+  <p><strong>한글부터 PDF까지, 파일을 올리지 않고 광고 없이 내 기기에서 편집하세요.</strong></p>
   <p>
     <strong>설치 파일 · v0.5.0</strong> &nbsp; <a href="https://github.com/mindsurf0176/opendocs/releases/tag/v0.5.0">전체 파일</a><br>
     <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_universal.dmg">macOS (DMG)</a> &nbsp;·&nbsp;
     <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_x64-setup.exe" title="Windows x64 · 게시자 서명 없음">Windows (EXE)</a> &nbsp;·&nbsp;
-    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_amd64.AppImage" title="Linux x86-64 AppImage">Linux</a>
+    <a href="https://github.com/mindsurf0176/opendocs/releases/download/v0.5.0/OpenDocs_0.5.0_amd64.AppImage" title="Linux x86-64 AppImage">Linux</a> &nbsp;·&nbsp;
+    <a href="https://apps.apple.com/kr/app/opendocs/id6845835702">iPhone·iPad (App Store)</a>
   </p>
   <p>
     <a href="README.md">English</a> &nbsp;·&nbsp;
-    <a href="https://mindsurf0176.github.io/opendocs/?lang=ko#features">편집 화면</a> &nbsp;·&nbsp;
+    <a href="https://mindsurf0176.github.io/opendocs/#features">편집 화면</a> &nbsp;·&nbsp;
     <a href="#실행-방법">실행 방법</a> &nbsp;·&nbsp;
     <a href="docs/agent-guide.md">CLI와 MCP</a> &nbsp;·&nbsp;
+    <a href="https://mindsurf0176.github.io/opendocs/llms.txt">llms.txt</a> &nbsp;·&nbsp;
     <a href="PRIVACY.md">개인정보 처리방침</a> &nbsp;·&nbsp;
     <a href="LICENSE">MIT 라이선스</a>
   </p>
@@ -21,7 +23,7 @@
 
 OpenDocs에서 문서의 문단을 고치고 예산표를 계산하거나, 슬라이드를 발표하고 PDF에 서명할 수 있습니다. 편집기와 CLI, MCP 서버는 같은 문서 엔진을 사용합니다.
 
-[![데스크톱에서 서울 정원 산책 발표 자료를 열고 모바일에서 워드 운영 안내문을 연 OpenDocs 화면](docs/assets/workspace.webp)](https://mindsurf0176.github.io/opendocs/?lang=ko#features)
+[![데스크톱에서 서울 정원 산책 발표 자료를 열고 모바일에서 워드 운영 안내문을 연 OpenDocs 화면](docs/assets/workspace.webp)](https://mindsurf0176.github.io/opendocs/#features)
 
 ## 지원 포맷
 - **Word / 한글 문서**는 DOCX·HWPX와 지원되는 HWP 5.x를 원래 형식으로 편집하고 저장합니다. 바이너리 편집을 지원하지 않는 HWP는 읽기 전용으로 열립니다. 표에 값을 넣을 때는 **양식 작성**을 선택하세요.

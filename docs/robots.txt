@@ -1,0 +1,45 @@
+# OpenDocs — Search & AI Answer Engine Crawl Policy
+User-agent: *
+Allow: /
+
+# Major Search Crawlers
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: Yeti
+Allow: /
+
+User-agent: Applebot
+Allow: /
+
+User-agent: Applebot-Extended
+Allow: /
+
+# AI Answer & Retrieval Crawlers
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: Claude-Web
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+Sitemap: https://mindsurf0176.github.io/opendocs/sitemap.xml
+# LLM summary: https://mindsurf0176.github.io/opendocs/llms.txt
+# Full LLM reference: https://mindsurf0176.github.io/opendocs/llms-full.txt

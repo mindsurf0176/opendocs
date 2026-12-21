@@ -2,47 +2,60 @@
   const find = (selector) => document.querySelector(selector);
   const all = (selector) => document.querySelectorAll(selector);
   const url = new URL(location.href);
-  let language = url.searchParams.get('lang');
+  const langParam = url.searchParams.get('lang');
+  const english = document.documentElement.lang === 'en' || location.pathname.includes('/en/');
+  const assetBase = document.documentElement.dataset.assetBase || '';
   const switcher = find('#language');
 
-  // Keep the Korean HTML usable on its own. A shared link takes precedence.
+  // Redirect legacy ?lang= bookmarks to the static canonical KO/EN URLs over HTTP(S).
+  if (location.protocol.startsWith('http')) {
+    if (!english && langParam === 'en') {
+      location.replace('en/' + location.hash);
+      return;
+    }
+    if (english && langParam === 'ko') {
+      location.replace('../' + location.hash);
+      return;
+    }
+  }
+
   try {
-    if (!['ko', 'en'].includes(language)) language = localStorage.getItem('opendocs-lang');
-    else localStorage.setItem('opendocs-lang', language);
+    localStorage.setItem('opendocs-lang', english ? 'en' : 'ko');
   } catch { /* Storage may be disabled. The URL still works. */ }
-  const english = language === 'en';
 
-  if (english) {
-    document.documentElement.lang = 'en';
-    document.title = 'OpenDocs — Offline editor for HWP, Office documents and PDF';
-    find('meta[name="description"]').content = 'Download OpenDocs for macOS, Windows or Linux. Edit Hangul, Word, Excel, PowerPoint and PDF files on your device.';
-    all('[data-en]').forEach(el => { el.textContent = el.dataset.en; });
-    all('[data-label-en]').forEach(el => el.setAttribute('aria-label', el.dataset.labelEn));
-    all('[data-en-href]').forEach(el => { el.href = el.dataset.enHref; });
-    switcher.querySelector('span').textContent = '한국어';
-    switcher.title = '한국어로 전환';
-    switcher.hreflang = 'ko';
+  if (switcher) {
+    switcher.href = (english ? '../' : 'en/') + location.hash;
+    window.addEventListener('hashchange', () => {
+      switcher.href = (english ? '../' : 'en/') + location.hash;
+    });
   }
-  switcher.lang = switcher.hreflang;
-  switcher.href = '?lang=' + switcher.hreflang + location.hash;
-  window.addEventListener('hashchange', () => { switcher.hash = location.hash; });
 
-  // Only offer a direct file for a matching desktop. Keep the full list for
-  // ambiguous platforms and iPads that identify themselves as Macs.
-  function desktopPackage() {
+  // Only offer a direct download for a matching desktop or iPhone/iPad.
+  // Keep the full list for ambiguous platforms.
+  function platformPackage() {
     const agent = navigator.userAgent;
-    if (navigator.userAgentData?.mobile || /Android|iPhone|iPad|Mobile\/|CrOS/i.test(agent)) return;
-    if (/Mac/.test(navigator.platform) && navigator.maxTouchPoints < 2) return find('#mac');
-    if (/Win/.test(navigator.platform) && /Win64|WOW64|x86_64/.test(agent)) return find('#windows');
-    if (/Linux x86_64/.test(navigator.platform)) return find('#linux');
+    if (/iPhone|iPad|iPod/i.test(agent) || (/Macintosh/i.test(agent) && navigator.maxTouchPoints > 1)) {
+      return { link: find('#ios'), label: 'App Store', isWindows: false };
+    }
+    if (navigator.userAgentData?.mobile || /Android|Mobile\/|CrOS/i.test(agent)) return;
+    if (/Mac/.test(navigator.platform) && navigator.maxTouchPoints < 2) {
+      return { link: find('#mac'), label: 'macOS', isWindows: false };
+    }
+    if (/Win/.test(navigator.platform) && /Win64|WOW64|x86_64/.test(agent)) {
+      return { link: find('#windows'), label: 'Windows', isWindows: true };
+    }
+    if (/Linux x86_64/.test(navigator.platform)) {
+      return { link: find('#linux'), label: 'Linux', isWindows: false };
+    }
   }
-  const build = desktopPackage();
-  if (build) {
-    const system = build.closest('li').querySelector('h3').textContent;
+  const picked = platformPackage();
+  if (picked?.link) {
     const action = find('#get-app');
-    action.href = build.href;
-    action.querySelector('span').textContent = system + (english ? ' download' : '용 다운로드');
-    if (build.id === 'windows') {
+    action.href = picked.link.href;
+    action.querySelector('span').textContent = picked.label === 'App Store'
+      ? (english ? 'Get on App Store' : 'App Store에서 받기')
+      : picked.label + (english ? ' download' : '용 다운로드');
+    if (picked.isWindows) {
       const note = document.createElement('span');
       note.className = 'signature-note';
       note.textContent = english ? 'Windows installers are unsigned.' : 'Windows 설치 파일에는 게시자 서명이 없습니다.';
@@ -106,16 +119,17 @@
     const device = selectedDevice.dataset.device;
     const phone = device === 'mobile';
     const name = documents[format][english ? 1 : 0] + '.' + format;
+    const src = assetBase + 'assets/' + format + '-' + device + '.webp';
     find('#file-name').textContent = name;
     find('figure').dataset.example = format;
     all('[data-caption]').forEach(el => { el.hidden = el.dataset.caption !== format; });
     preview.classList.toggle('phone', phone);
-    preview.href = 'assets/' + format + '-' + device + '.webp';
+    preview.href = src;
     image.width = phone ? 780 : 1770;
     image.height = phone ? 1580 : 1110;
     image.alt = english ? name + ' in the OpenDocs ' + device + ' editor'
       : name + ' 파일을 연 OpenDocs ' + selectedDevice.getAttribute('aria-label') + ' 화면';
-    if (image.src !== preview.href) image.src = preview.href;
+    if (image.getAttribute('src') !== src) image.src = src;
   }
   all('[data-device]').forEach(button => { button.title = button.getAttribute('aria-label'); });
   choices('.formats', showExample);
